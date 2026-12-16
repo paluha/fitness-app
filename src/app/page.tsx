@@ -5111,9 +5111,13 @@ export default function FitnessPage() {
           stats: stats.slice(0, 60),
         }),
       });
-      const data = await res.json();
+      // Ответ сервера с ошибкой (504 по времени, 429 по лимиту) — не JSON или
+      // без программы: это не «нет сети», и экран не должен так говорить.
+      const data = await res.json().catch(() => null);
       if (data?.success && Array.isArray(data.workouts) && data.workouts.length) {
         setProgramProposal({ rationale: data.rationale || '', weeks: data.weeks, workouts: data.workouts });
+      } else if (res.status === 429 && typeof data?.error === 'string') {
+        setProgramError(data.error);
       } else {
         setProgramError('Не получилось сгенерировать программу. Попробуй ещё раз.');
       }

@@ -9,7 +9,11 @@ import { rateLimit, rateLimitResponse } from '@/lib/rate-limit';
 // статистики (веса, частота), цели пользователя и его пожеланий.
 // Старая программа при принятии уходит в programArchive на клиенте.
 
-export const maxDuration = 60;
+// 15.12.2026: сборка программы (Opus, рассуждение включено по умолчанию, ~6000
+// токенов выхода) перестала укладываться в 60 с — Vercel обрывал её с 504
+// («Task timed out after 60 seconds»), а экран писал «Сеть недоступна».
+// План Vercel — Pro (крон каждую минуту), до 300 с можно.
+export const maxDuration = 300;
 
 const GOAL_LABELS: Record<string, string> = {
   lose: 'похудение (дефицит калорий, сохранить мышцы)',
