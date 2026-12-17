@@ -3397,6 +3397,61 @@ function findLibImage(lib: Record<string, string>, rawName: string): string | un
 }
 
 /**
+ * Последняя известная программа — в памяти телефона.
+ *
+ * Ответа сервера ждать секунды, и всё это время экран показывал встроенный
+ * шаблон: после смены программы казалось, что на секунду вернулась старая, а
+ * без сети чужие упражнения оставались насовсем. Храним без отметок дня и
+ * картинок: отметки лежат в Dexie, картинки — в своём ключе.
+ */
+const PROGRAM_KEY = 'fitness_program';
+
+function programForCache(workouts: Workout[]): string {
+  return JSON.stringify(clearDayProgress(workouts).map(w => ({
+    ...w,
+    exercises: w.exercises.map(e => isLibraryImage(e.imageUrl) ? { ...e, imageUrl: undefined } : e),
+  })));
+}
+
+function readCachedProgram(): Workout[] | null {
+  try {
+    const cached = JSON.parse(localStorage.getItem(PROGRAM_KEY) || 'null');
+    const valid = Array.isArray(cached) && cached.length > 0 && cached.every(w => w?.id && Array.isArray(w.exercises));
+    return valid ? cached : null;
+  } catch { return null; }
+}
+
+/** Картинки из библиотеки — упражнениям, у которых своей нет. */
+function withLibImages(workouts: Workout[], lib: Record<string, string>): Workout[] {
+  return workouts.map(w => ({
+    ...w,
+    exercises: w.exercises.map(e => {
+      const img = e.imageUrl ? undefined : findLibImage(lib, e.name);
+      return img ? { ...e, imageUrl: img } : e;
+    }),
+  }));
+}
+
+/** Место программы на экране, пока она не загрузилась. */
+function ProgramPlaceholder({ offline }: { offline: boolean }) {
+  if (offline) {
+    return (
+      <div className="tx-progload is-offline" role="status">
+        <b>Программа не загрузилась</b>
+        <span>Нет связи с сервером. Проверь интернет и попробуй ещё раз.</span>
+        <button type="button" onClick={() => window.location.reload()}>Повторить</button>
+      </div>
+    );
+  }
+  return (
+    <div className="tx-progload" role="status" aria-label="Программа загружается">
+      <i className="row" />
+      {[0, 1, 2, 3, 4].map(i => <i key={i} className="card" />)}
+    </div>
+  );
+}
+
+/**
  * Программа и дни для сохранения — без копий картинок.
  *
  * Картинки живут в библиотеке, а GET срезает их копии из шаблонов и дней, но
@@ -3584,8 +3639,25 @@ export default function FitnessPage() {
   const workoutsRef = useRef<Workout[]>(workouts);
   workoutsRef.current = workouts;
   const templateReadyRef = useRef(false);
+  /**
+   * Чья программа в состоянии. 'loading' — встроенный шаблон, показывать его
+   * нельзя; 'ready' — программа пользователя, с телефона или с сервера;
+   * 'offline' — сервер не ответил, а на телефоне её ещё нет.
+   */
+  const [programState, setProgramState] = useState<'loading' | 'ready' | 'offline'>('loading');
+  // До первой отрисовки в браузере: программа с телефона видна сразу.
+  // templateReadyRef не трогаем — названия для записей дней подтверждает сервер.
+  useLayoutEffect(() => {
+    const cached = readCachedProgram();
+    if (!cached) return;
+    setWorkouts(cached);
+    workoutsRef.current = cached;
+    setProgramState('ready');
+  }, []);
   const [selectedWorkout, setSelectedWorkout] = useState<string>(() => getDefaultWorkout());
   const [dayLogs, setDayLogs] = useState<Record<string, DayLog>>({});
+  const dayLogsRef = useRef(dayLogs);
+  dayLogsRef.current = dayLogs;
   const [showMealModal, setShowMealModal] = useState(false);
   const [editingMeal, setEditingMeal] = useState<Meal | null>(null);
   const [mealForm, setMealForm] = useState({ time: '', name: '', protein: '', fat: '', carbs: '', calories: '', sugar: '' });
@@ -4019,6 +4091,7 @@ export default function FitnessPage() {
   });
   const muscleFetchAttempted = useRef<Set<string>>(new Set());
   useEffect(() => {
+    if (programState !== 'ready') return; // встроенный шаблон размечать незачем
     const allNames = [...new Set(workouts.flatMap(w => w.exercises.map(e => e.name.trim())))].filter(Boolean);
     const unknown = allNames.filter(n => !muscleGroups[n.toLowerCase()] && !muscleFetchAttempted.current.has(n.toLowerCase()));
     if (unknown.length === 0) return;
@@ -4041,7 +4114,7 @@ export default function FitnessPage() {
       } catch { /* офлайн — попробуем при следующем изменении тренировок */ }
     }, 1500);
     return () => clearTimeout(timer);
-  }, [workouts, muscleGroups]);
+  }, [workouts, muscleGroups, programState]);
   const [imageModal, setImageModal] = useState<{ url: string; name: string } | null>(null);
   const [imageReplacing, setImageReplacing] = useState(false);
   /** Почему картинка не загрузилась — текст окна. */
@@ -4266,13 +4339,17 @@ export default function FitnessPage() {
           if (Array.isArray(data.medCourses)) setMedCourses(data.medCourses);
           if (Array.isArray(data.medLogs)) setMedLogs(data.medLogs);
           if (data.workouts) {
-            const ws = serverTemplateForDay(withPlannedTechniques(data.workouts), data.dayLogs?.[dateKeyRef.current]);
+            // День берём вместе с тем, что отметили здесь, пока ждали ответ:
+            // программа с телефона видна сразу, и подход успевают записать.
+            const days = mergeServerDayLogs(dayLogsRef.current, data.dayLogs ?? {});
+            const ws = serverTemplateForDay(withPlannedTechniques(data.workouts), days[dateKeyRef.current]);
             setWorkouts(ws);
             workoutsRef.current = ws;
           }
           // Сервер ответил — программа в состоянии настоящая, даже если
           // своей у пользователя нет и это встроенный шаблон.
           templateReadyRef.current = true;
+          setProgramState('ready');
           // Библиотека картинок и архив программ приезжают отдельными
           // запросами: это мегабайты, которые не нужны, чтобы показать
           // сегодняшнюю тренировку. Картинки подставляем по приходу.
@@ -4303,10 +4380,13 @@ export default function FitnessPage() {
       // ОФЛАЙН-ФОЛБЭК: сервер недоступен — поднимаем последнюю локальную
       // копию (пишется при каждом изменении). Программа тренировок, упражнения
       // и их картинки работают без интернета; свежие отметки доклеит Dexie.
+      const cachedProgram = readCachedProgram();
+      let programFound = !!cachedProgram;
       try {
         const raw = localStorage.getItem('fitness_backup');
-        if (raw) {
-          const b = JSON.parse(raw);
+        // Программа есть и без бэкапа: он живёт только до следующего запуска.
+        if (raw || cachedProgram) {
+          const b = JSON.parse(raw || '{}');
           // Офлайн-старт: шаблоны берём из бэкапа, только если сервер ещё
           // ни разу не отвечал в этой сессии (иначе перетрём свежую программу).
           // Библиотека картинок лежит отдельным ключом (fitness_exlib) —
@@ -4319,20 +4399,16 @@ export default function FitnessPage() {
           if (Object.keys(lib).length === 0 && b.exerciseLibrary && typeof b.exerciseLibrary === 'object') {
             lib = b.exerciseLibrary as Record<string, string>;
           }
-          if (Array.isArray(b.workouts) && b.workouts.length && !serverDataLoadedRef.current) {
-            // подставляем картинки из сохранённой библиотеки, как при обычной загрузке
-            for (const w of b.workouts as Workout[]) {
-              for (const ex of w.exercises) {
-                if (!ex.imageUrl) {
-                  const img = findLibImage(lib, ex.name);
-                  if (img) ex.imageUrl = img;
-                }
-              }
-            }
-            const ws = withPlannedTechniques(b.workouts);
+          if (cachedProgram) {
+            // Уже на экране, возможно с отметками дня — только картинки.
+            setWorkouts(prev => withLibImages(prev, lib));
+            templateReadyRef.current = true;
+          } else if (Array.isArray(b.workouts) && b.workouts.length && !serverDataLoadedRef.current) {
+            const ws = withPlannedTechniques(withLibImages(b.workouts, lib));
             setWorkouts(ws);
             workoutsRef.current = ws;
             templateReadyRef.current = true;
+            programFound = true;
           }
           if (Object.keys(lib).length > 0) setExerciseLibrary(lib);
           if (b.dayLogs && typeof b.dayLogs === 'object') setDayLogs(prev => mergeServerDayLogs(prev, b.dayLogs));
@@ -4340,6 +4416,7 @@ export default function FitnessPage() {
           if (Array.isArray(b.bodyMeasurements) && b.bodyMeasurements.length) setBodyMeasurements(b.bodyMeasurements);
         }
       } catch { /* битый бэкап — работаем с тем, что есть */ }
+      setProgramState(programFound ? 'ready' : 'offline');
       setIsLoaded(true);
       hydrateFromLocalDB();
     };
@@ -4391,6 +4468,7 @@ export default function FitnessPage() {
             workoutsRef.current = ws;
           }
           templateReadyRef.current = true;
+          setProgramState('ready');
           if (data.dayLogs) setDayLogs(prev => mergeServerDayLogs(prev, data.dayLogs));
           if (data.progressHistory) setProgressHistory(data.progressHistory);
           if (data.bodyMeasurements) setBodyMeasurements(data.bodyMeasurements);
@@ -4572,6 +4650,23 @@ export default function FitnessPage() {
       setSyncStatus('error');
     }
   }, []);
+
+  // Программа для следующего запуска. Пишем сразу при смене — одобрил новую и
+  // закрыл приложение, откроется уже она. До ответа сервера не пишем: в
+  // состоянии может лежать встроенный шаблон.
+  const programCacheRef = useRef('');
+  useEffect(() => {
+    if (programState !== 'ready' || !serverDataLoadedRef.current) return;
+    const raw = programForCache(workouts);
+    if (raw === programCacheRef.current) return;
+    programCacheRef.current = raw;
+    try {
+      localStorage.setItem(PROGRAM_KEY, raw);
+    } catch {
+      // Места нет — убираем и прежнюю запись: лучше заглушка, чем старая программа.
+      try { localStorage.removeItem(PROGRAM_KEY); } catch { /* и это не вышло */ }
+    }
+  }, [workouts, programState]);
 
   // Sync with debounce — saves to localStorage immediately, syncs to server after 1.5s pause
   const syncTimeoutRef = useRef<NodeJS.Timeout>(null);
@@ -7026,7 +7121,10 @@ export default function FitnessPage() {
             </div>
             
                         {/* Заголовок тренировки по макету: кикер, крупное название, календарь */}
-            {!viewingPastWorkout && (
+            {!viewingPastWorkout && programState === 'loading' && (
+              <div className="tx-progtitle" aria-hidden="true"><i /><i /></div>
+            )}
+            {!viewingPastWorkout && programState === 'ready' && (
               <div>
                 <div className="tx-kicker">
                   {(currentWorkout?.name || '').replace('Тренировка ', 'T')} · {userSettings.language === 'ru' ? 'Мышцы' : 'Muscles'}
@@ -7122,7 +7220,10 @@ export default function FitnessPage() {
                 считается днём отдыха автоматически. */}
 
             {/* Workout selector - compact grid, hidden when viewing history */}
-            {!viewingPastWorkout && (
+            {!viewingPastWorkout && programState !== 'ready' && (
+              <ProgramPlaceholder offline={programState === 'offline'} />
+            )}
+            {!viewingPastWorkout && programState === 'ready' && (
               <>
               <div className="tx-utility">
                 <span>{userSettings.language === 'ru' ? 'Моя программа' : 'My program'}</span>
@@ -7211,6 +7312,9 @@ export default function FitnessPage() {
                     <span>смена {shortDay(programTerm.end)}</span>
                   </button>
                 )
+              ) : !isLoaded ? (
+                /* Срок приходит с сервера: «не задан» до ответа — неправда. */
+                <div className="tx-term is-wait" aria-hidden="true"><span>{'\u00A0'}</span></div>
               ) : (
                 <button type="button" className="tx-term tx-term-unset" onClick={openTermDialog}>
                   <span>Срок программы не задан</span>
@@ -7229,7 +7333,7 @@ export default function FitnessPage() {
 
 
             {/* Exercise list - hidden for Off Days */}
-            {!currentDayLog.isOffDay && (
+            {!currentDayLog.isOffDay && (viewingPastWorkout || programState === 'ready') && (
               displayExercises.length > 0 ? (
                 displayExercises.map((ex, idx) => {
                   const workoutId = viewingPastWorkout ? currentDayLog.workoutSnapshot!.workoutId : currentWorkout.id;
