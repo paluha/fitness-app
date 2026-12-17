@@ -27,6 +27,7 @@ import { LabsView } from '@/components/LabsView';
 import { ProfileView } from '@/components/ProfileView';
 import { HealthView } from '@/components/HealthView';
 import { TxDialog } from '@/components/TxDialog';
+import { MAX_ANIMATION_BYTES, compressExerciseImage, isAnimatedFile, isLibraryImage, isMediaLink, uploadExerciseAnimation } from '@/lib/exercise-image';
 import {
   type BodyMeasurement, type CheckinField, type CheckinEntry, type MedCourse, type MedLog, type VitalEntry,
   newId,
@@ -1258,9 +1259,11 @@ function getDateLabel(date: Date, todayDateStr: string): string {
  * только долгим нажатием на карточке, которое его УДАЛЯЕТ, и об этом
  * нигде не написано.
  */
-function ImageViewer({ url, name, onClose, onReplace, onDelete }: {
+function ImageViewer({ url, name, replacing, onClose, onReplace, onDelete }: {
   url: string;
   name: string;
+  /** Новая картинка загружается. */
+  replacing: boolean;
   onClose: () => void;
   onReplace: () => void;
   onDelete: () => void;
@@ -1407,8 +1410,10 @@ function ImageViewer({ url, name, onClose, onReplace, onDelete }: {
           display: 'flex', justifyContent: 'center', gap: '10px', padding: '0 16px',
         }}
       >
-        <button onClick={onReplace} style={viewerAction}>
-          <ImageIcon size={14} /> Заменить фото
+        <button onClick={onReplace} disabled={replacing} style={viewerAction}>
+          {replacing
+            ? <><Loader2 size={14} style={{ animation: 'spin 1s linear infinite' }} /> Загружаю…</>
+            : <><ImageIcon size={14} /> Заменить фото</>}
         </button>
         <button onClick={onDelete} style={{ ...viewerAction, color: '#ff8a80' }}>
           <X size={14} /> Удалить
@@ -1698,37 +1703,22 @@ function SetTechPanel({
  * Общее для обычной карточки и кругов суперсета: пока кнопка жила только
  * в карточке, в связке картинку было негде ни добавить, ни посмотреть.
  */
-function ExercisePhoto({ ex, onUpdate, onImageSaved, onShowImage }: {
+function ExercisePhoto({ ex, onPickImage, onShowImage }: {
   ex: Exercise;
-  onUpdate: (updates: Partial<Exercise>) => void;
-  onImageSaved?: (name: string, imageUrl: string) => void;
+  onPickImage?: (name: string, file: File) => Promise<string | null>;
   onShowImage?: (imageUrl: string, name: string) => void;
 }) {
   const imageInputRef = useRef<HTMLInputElement>(null);
 
+  // Гифка уходит на сервер файлом, и по мобильной сети это секунды.
+  const [busy, setBusy] = useState(false);
+
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    // Compress to base64
-    const canvas = document.createElement('canvas');
-    const img = new Image();
-    img.onload = () => {
-      const maxSize = 1200;
-      let w = img.width, h = img.height;
-      if (w > maxSize || h > maxSize) {
-        if (w > h) { h = (h / w) * maxSize; w = maxSize; }
-        else { w = (w / h) * maxSize; h = maxSize; }
-      }
-      canvas.width = w;
-      canvas.height = h;
-      canvas.getContext('2d')?.drawImage(img, 0, 0, w, h);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-      onUpdate({ imageUrl: dataUrl });
-      // Save to exercise library
-      if (onImageSaved) onImageSaved(ex.name.toLowerCase().trim(), dataUrl);
-    };
-    img.src = URL.createObjectURL(file);
     e.target.value = '';
+    if (!file || !onPickImage) return;
+    setBusy(true);
+    try { await onPickImage(ex.name, file); } finally { setBusy(false); }
   };
 
   return (
@@ -1760,10 +1750,13 @@ function ExercisePhoto({ ex, onUpdate, onImageSaved, onShowImage }: {
         <button
           type="button"
           className="tx-photo is-empty"
+          disabled={busy}
           onClick={(e) => { e.stopPropagation(); imageInputRef.current?.click(); }}
-          aria-label="Добавить фото"
+          aria-label={busy ? 'Фото загружается' : 'Добавить фото или гифку'}
         >
-          <ImageIcon size={20} />
+          {busy
+            ? <Loader2 size={20} style={{ animation: 'spin 1s linear infinite' }} />
+            : <ImageIcon size={20} />}
         </button>
       )}
     </>
@@ -1780,14 +1773,13 @@ function ExercisePhoto({ ex, onUpdate, onImageSaved, onShowImage }: {
  * Здесь один круг — одна строка со всеми упражнениями связки, отдых
  * один на круг, а не на каждое упражнение.
  */
-function SupersetRounds({ group, rounds, lastSets, onUpdateSet, onUpdateExercise, onImageSaved, onShowImage, restTime, restSignal, onRest }: {
+function SupersetRounds({ group, rounds, lastSets, onUpdateSet, onPickImage, onShowImage, restTime, restSignal, onRest }: {
   group: Exercise[];
   rounds: number;
   /** Подходы прошлого раза по id упражнения — те же, что в колонке карточки. */
   lastSets: Record<string, ExerciseSet[]>;
   onUpdateSet: (exId: string, setIdx: number, patch: Partial<ExerciseSet>) => void;
-  onUpdateExercise: (exId: string, updates: Partial<Exercise>) => void;
-  onImageSaved?: (name: string, imageUrl: string) => void;
+  onPickImage?: (name: string, file: File) => Promise<string | null>;
   onShowImage?: (imageUrl: string, name: string) => void;
   restTime: string;
   restSignal: number;
@@ -1865,12 +1857,7 @@ function SupersetRounds({ group, rounds, lastSets, onUpdateSet, onUpdateExercise
                     {/* Когда показаны все круги, фото одно — в первом:
                         в остальных оно бы просто повторялось. */}
                     {(!showAll || r === 0) && (
-                      <ExercisePhoto
-                        ex={e}
-                        onUpdate={(updates) => onUpdateExercise(e.id, updates)}
-                        onImageSaved={onImageSaved}
-                        onShowImage={onShowImage}
-                      />
+                      <ExercisePhoto ex={e} onPickImage={onPickImage} onShowImage={onShowImage} />
                     )}
                   </div>
                   <span className="tx-roundinputs">
@@ -1960,7 +1947,7 @@ function SupersetRounds({ group, rounds, lastSets, onUpdateSet, onUpdateExercise
 }
 
 // Beautiful Exercise Card Component
-function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHistory, lastSets, exerciseLibrary, onImageSaved, dayClosed, onShowImage, expanded: expandedProp, onToggleExpand, muscleLabel, lastLabel, supersetPos, supersetGroup, onRestDone, isLastPending }: {
+function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHistory, lastSets, exerciseLibrary, onPickImage, dayClosed, onShowImage, expanded: expandedProp, onToggleExpand, muscleLabel, lastLabel, supersetPos, supersetGroup, onRestDone, isLastPending }: {
   ex: Exercise;
   idx: number;
   /** Отдых после закрытого упражнения истёк — родитель откроет следующее. */
@@ -1983,7 +1970,7 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
   // shown in a "Last" column so the user can target/beat the previous lift.
   lastSets?: ExerciseSet[];
   exerciseLibrary?: Record<string, string>;
-  onImageSaved?: (name: string, imageUrl: string) => void;
+  onPickImage?: (name: string, file: File) => Promise<string | null>;
   dayClosed?: boolean;
   onShowImage?: (imageUrl: string, name: string) => void;
   // Controlled expand state — when the parent passes these, only one card
@@ -2104,7 +2091,7 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
 
         {/* Фото упражнения — в шапке карточки между названием и счётчиком,
             как в макете. В свёрнутой карточке скрыто (CSS .tx-ex:not(.is-open)). */}
-        <ExercisePhoto ex={ex} onUpdate={onUpdate} onImageSaved={onImageSaved} onShowImage={onShowImage} />
+        <ExercisePhoto ex={ex} onPickImage={onPickImage} onShowImage={onShowImage} />
 
         {/* Счётчик подходов */}
         <span className={['tx-excount', setsTotal > 0 && setsDone === setsTotal ? 'is-done' : ''].filter(Boolean).join(' ')}>
@@ -3419,10 +3406,10 @@ function findLibImage(lib: Record<string, string>, rawName: string): string | un
  * её нет в библиотеке или картинка туда ещё не доехала (`unsaved`).
  */
 function withoutImageCopies(workouts: Workout[], dayLogs: Record<string, DayLog>, lib: Record<string, string>, unsaved: Set<string>) {
-  const isData = (e: Exercise) => !!e.imageUrl?.startsWith('data:');
-  const isLibCopy = (e: Exercise) => isData(e) && !unsaved.has(e.imageUrl!) && findLibImage(lib, e.name) === e.imageUrl;
+  const isCopy = (e: Exercise) => isLibraryImage(e.imageUrl);
+  const isLibCopy = (e: Exercise) => isCopy(e) && !unsaved.has(e.imageUrl!) && findLibImage(lib, e.name) === e.imageUrl;
   const slimDay = (s: WorkoutSnapshot | null) => s?.exercises
-    ? { ...s, exercises: s.exercises.map(e => isData(e) ? { ...e, imageUrl: undefined } : e) }
+    ? { ...s, exercises: s.exercises.map(e => isCopy(e) ? { ...e, imageUrl: undefined } : e) }
     : s;
   return {
     workouts: workouts.map(w => ({ ...w, exercises: w.exercises.map(e => isLibCopy(e) ? { ...e, imageUrl: undefined } : e) })),
@@ -3912,9 +3899,11 @@ export default function FitnessPage() {
         const next = prev.map(w => ({
           ...w,
           exercises: w.exercises.map(ex => {
-            if (ex.imageUrl) return ex;
+            // Ссылку на гифку сверяем с библиотекой: после замены на
+            // другом устройстве старый файл удалён, и она мёртвая.
+            if (ex.imageUrl && !isMediaLink(ex.imageUrl)) return ex;
             const img = findLibImage(lib, ex.name);
-            if (!img) return ex;
+            if (img === ex.imageUrl) return ex;
             changed = true;
             return { ...ex, imageUrl: img };
           }),
@@ -4054,6 +4043,9 @@ export default function FitnessPage() {
     return () => clearTimeout(timer);
   }, [workouts, muscleGroups]);
   const [imageModal, setImageModal] = useState<{ url: string; name: string } | null>(null);
+  const [imageReplacing, setImageReplacing] = useState(false);
+  /** Почему картинка не загрузилась — текст окна. */
+  const [imageNotice, setImageNotice] = useState<string | null>(null);
   /** Выбор нового фото из просмотрщика — input лежит вне модалки. */
   const imageReplaceRef = useRef<HTMLInputElement | null>(null);
   const [habits, setHabits] = useState<Habit[]>([]);
@@ -5819,10 +5811,46 @@ export default function FitnessPage() {
     nutDeleteMeal(recipeUndo.meal);
     setRecipeUndo(null);
   };
-  /** Новая картинка упражнения — в библиотеку, по имени. */
-  const keepExerciseImage = (name: string, url: string) => {
-    setExerciseLibrary(prev => ({ ...prev, [name]: url }));
-    void saveExerciseImage(name, url);
+  /**
+   * Картинка упражнения из файла: фото сжимаем, гифку грузим как есть.
+   *
+   * Ставим по имени во все тренировки сразу — библиотека тоже по именам.
+   * Через updateExercise не идём: он пишет черновик открытого дня, а за
+   * время загрузки человек мог перейти на другой.
+   */
+  const pickExerciseImage = async (name: string, file: File): Promise<string | null> => {
+    const key = name.toLowerCase().trim();
+    let url: string;
+    if (await isAnimatedFile(file)) {
+      if (file.size > MAX_ANIMATION_BYTES) {
+        const mb = (file.size / 1024 / 1024).toFixed(1).replace('.', ',');
+        setImageNotice(`Гифка весит ${mb} МБ, а загрузить можно до ${MAX_ANIMATION_BYTES / 1024 / 1024} МБ. Выбери файл поменьше.`);
+        return null;
+      }
+      try {
+        url = await uploadExerciseAnimation(key, file);
+      } catch {
+        setImageNotice('Гифка не загрузилась. Проверь интернет и попробуй ещё раз.');
+        return null;
+      }
+      // Библиотека на сервере изменилась — прошлый ETag больше не годится.
+      try { localStorage.removeItem('fitness_exlib_etag'); } catch { /* quota */ }
+    } else {
+      try {
+        url = await compressExerciseImage(file);
+      } catch {
+        setImageNotice('Не получилось открыть этот файл как картинку. Выбери другой.');
+        return null;
+      }
+      void saveExerciseImage(key, url);
+    }
+    userMadeChangeRef.current = true;
+    setWorkouts(prev => prev.map(w => ({
+      ...w,
+      exercises: w.exercises.map(e => e.name.toLowerCase().trim() === key ? { ...e, imageUrl: url } : e),
+    })));
+    setExerciseLibrary(prev => ({ ...prev, [key]: url }));
+    return url;
   };
   const openExerciseImage = (url: string, name: string) => {
     setImageModal({ url, name });
@@ -7244,7 +7272,7 @@ export default function FitnessPage() {
                       supersetGroup={supersetGroup}
                       lastSets={lastSetsByExerciseId[ex.id]}
                       exerciseLibrary={exerciseLibrary}
-                      onImageSaved={keepExerciseImage}
+                      onPickImage={pickExerciseImage}
                       dayClosed={currentDayLog.dayClosed}
                       onShowImage={openExerciseImage}
                       expanded={expandedExerciseId === ex.id}
@@ -7383,8 +7411,7 @@ export default function FitnessPage() {
                           restTime={groupExercises[groupExercises.length - 1]?.restTime || row.ex.restTime}
                           restSignal={supersetRest[supKey] ?? 0}
                           onRest={() => setSupersetRest(prev => ({ ...prev, [supKey]: (prev[supKey] ?? 0) + 1 }))}
-                          onUpdateExercise={(exId, updates) => !viewingPastWorkout && updateExercise(currentWorkout.id, exId, updates)}
-                          onImageSaved={keepExerciseImage}
+                          onPickImage={pickExerciseImage}
                           onShowImage={openExerciseImage}
                           onUpdateSet={(exId, setIdx, patch) => {
                             if (viewingPastWorkout) return;
@@ -10014,6 +10041,7 @@ export default function FitnessPage() {
         <ImageViewer
           url={imageModal.url}
           name={imageModal.name}
+          replacing={imageReplacing}
           onClose={() => { setImageModal(null); document.body.style.overflow = ''; }}
           onReplace={() => { imageReplaceRef.current?.click(); }}
           onDelete={() => {
@@ -10047,37 +10075,24 @@ export default function FitnessPage() {
         type="file"
         accept="image/*"
         style={{ display: 'none' }}
-        onChange={(e) => {
+        onChange={async (e) => {
           const file = e.target.files?.[0];
           const target = imageModal;
           e.target.value = '';
           if (!file || !target) return;
-          const canvas = document.createElement('canvas');
-          const img = new Image();
-          img.onload = () => {
-            const maxSize = 1200;
-            let w = img.width, h = img.height;
-            if (w > maxSize || h > maxSize) {
-              if (w > h) { h = (h / w) * maxSize; w = maxSize; }
-              else { w = (w / h) * maxSize; h = maxSize; }
-            }
-            canvas.width = w; canvas.height = h;
-            canvas.getContext('2d')?.drawImage(img, 0, 0, w, h);
-            const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-            const key = target.name.toLowerCase().trim();
-            setWorkouts(prev => prev.map(wk => ({
-              ...wk,
-              exercises: wk.exercises.map(ex =>
-                ex.name.toLowerCase().trim() === key ? { ...ex, imageUrl: dataUrl } : ex),
-            })));
-            userMadeChangeRef.current = true;
-            setExerciseLibrary(prev => ({ ...prev, [key]: dataUrl }));
-            void saveExerciseImage(key, dataUrl);
-            setImageModal({ url: dataUrl, name: target.name });
-          };
-          img.src = URL.createObjectURL(file);
+          setImageReplacing(true);
+          const url = await pickExerciseImage(target.name, file);
+          setImageReplacing(false);
+          // Пока грузилось, просмотрщик могли закрыть — заново не открываем.
+          if (url) setImageModal(prev => prev?.name === target.name ? { url, name: target.name } : prev);
         }}
       />
+
+      {imageNotice && (
+        <TxDialog title="Картинка не загрузилась" onTop onClose={() => setImageNotice(null)}>
+          <p>{imageNotice}</p>
+        </TxDialog>
+      )}
 
       {/* Нижняя навигация: основное меню-капсула + отдельная капсула AI-чата справа */}
       {/* Нижнее меню по макету: четыре равные вкладки в одной панели.

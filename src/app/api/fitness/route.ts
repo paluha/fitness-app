@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { createSnapshotForUser } from '@/lib/fitness-snapshots';
 import { getMergedDayLogs } from '@/lib/fitness-merge';
+import { isLibraryImage, isMediaLink } from '@/lib/exercise-image';
 
 // GET - Fetch fitness data
 export async function GET() {
@@ -94,7 +95,8 @@ export async function GET() {
     if (Array.isArray(workoutsOut)) {
       for (const w of workoutsOut) {
         for (const e of (w?.exercises ?? [])) {
-          if (typeof e.imageUrl === 'string' && e.imageUrl.startsWith('data:') && hasLibImage(String(e.name ?? ''))) {
+          // Ссылку на гифку срезаем всегда: после замены файла она мёртвая.
+          if (isMediaLink(e.imageUrl) || (isLibraryImage(e.imageUrl) && hasLibImage(String(e.name ?? '')))) {
             delete e.imageUrl;
           }
         }

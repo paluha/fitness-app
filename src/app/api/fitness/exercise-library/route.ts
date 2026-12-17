@@ -3,6 +3,8 @@ import { NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { dropExerciseMedia, mergeExerciseLibrary } from '@/lib/exercise-library';
+import { isMediaLink } from '@/lib/exercise-image';
 
 // Библиотека картинок упражнений — отдельно от GET /api/fitness.
 //
@@ -19,10 +21,11 @@ import { prisma } from '@/lib/prisma';
  * изменилось), поэтому ETag на нём протухал после каждой тренировки и
  * мегабайт картинок уезжал заново, хотя сами картинки не менялись.
  * Хэш от списка ключей и размеров меняется только когда меняются картинки.
+ * У ссылок на гифки длина всегда одна, поэтому их берём целиком.
  */
 function libEtag(lib: Record<string, string>): string {
   const keys = Object.keys(lib).sort();
-  const fingerprint = keys.map(k => `${k}:${lib[k]?.length ?? 0}`).join('|');
+  const fingerprint = keys.map(k => `${k}:${isMediaLink(lib[k]) ? lib[k] : lib[k]?.length ?? 0}`).join('|');
   const hash = crypto.createHash('sha1').update(fingerprint).digest('hex').slice(0, 16);
   return `W/"lib-${keys.length}-${hash}"`;
 }
@@ -94,30 +97,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'no valid images' }, { status: 400 });
     }
 
-    const existing = await prisma.fitnessData.findUnique({
-      where: { userId },
-      select: { exerciseLibrary: true },
-    });
-    const merged = { ...((existing?.exerciseLibrary as Record<string, string>) || {}), ...clean };
-
-    await prisma.fitnessData.upsert({
-      where: { userId },
-      update: { exerciseLibrary: merged, updatedAt: new Date() },
-      create: {
-        userId,
-        workouts: [],
-        dayLogs: {},
-        progressHistory: {},
-        bodyMeasurements: [],
-        favoriteMeals: [],
-        plannerEvents: [],
-        exerciseLibrary: merged,
-        habits: [],
-        programArchive: [],
-        recipes: [],
-        vitals: [],
-      },
-    });
+    await mergeExerciseLibrary(userId, clean);
+    // Вместо гифки поставили фото — её файл больше не нужен.
+    await dropExerciseMedia(userId, Object.keys(clean));
 
     return NextResponse.json({ ok: true, saved: Object.keys(clean).length });
   } catch (error) {
@@ -154,6 +136,7 @@ export async function DELETE(request: Request) {
       where: { userId },
       data: { exerciseLibrary: lib, updatedAt: new Date() },
     });
+    await dropExerciseMedia(userId, [name]);
     return NextResponse.json({ ok: true, removed: 1 });
   } catch (error) {
     console.error('exercise-library DELETE error:', error);

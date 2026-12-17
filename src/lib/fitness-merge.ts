@@ -25,6 +25,7 @@
 
 import { repairExerciseNames } from './default-workouts';
 import { AI_FOOD_PLAN_KIND } from './ai-food-plan';
+import { isLibraryImage } from './exercise-image';
 
 type LegacyDayLog = {
   date: string;
@@ -249,11 +250,12 @@ export async function getMergedDayLogs(prisma: any, userId: string): Promise<Rec
   // упражнений), и ответ /api/fitness не догружался на телефоне → календарь
   // тренировок оставался ПУСТЫМ. Картинки упражнений и так лежат в
   // exerciseLibrary; в снапшоте дня нужен только completed/sets. Срезаем
-  // imageUrl со всех exercises, если это data:-URI (обычные URL оставляем).
+  // imageUrl со всех exercises, если это копия из библиотеки — data:-URI или
+  // ссылка на гифку (чужие URL оставляем).
   const stripImg = (exs?: Array<Record<string, unknown>> | null) => {
     if (!Array.isArray(exs)) return;
     for (const e of exs) {
-      if (typeof e.imageUrl === 'string' && e.imageUrl.startsWith('data:')) delete e.imageUrl;
+      if (isLibraryImage(e.imageUrl)) delete e.imageUrl;
     }
   };
   for (const day of Object.values(base)) {

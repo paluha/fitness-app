@@ -8,12 +8,14 @@ import { createPortal } from 'react-dom';
  * не зависеть от overflow/transform родителей. Закрывается по Esc, по
  * крестику и по клику на подложку.
  */
-export function TxDialog({ title, onClose, children, wide }: {
+export function TxDialog({ title, onClose, children, wide, onTop }: {
   title: ReactNode;
   onClose: () => void;
   children: ReactNode;
   /** Шире обычного — для архива и длинных списков. */
   wide?: boolean;
+  /** Поверх просмотрщика фото: тот занимает весь экран. */
+  onTop?: boolean;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -22,7 +24,7 @@ export function TxDialog({ title, onClose, children, wide }: {
   }, [onClose]);
 
   return createPortal(
-    <div className="tx-dialog-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="tx-dialog-backdrop" style={onTop ? { zIndex: 10000 } : undefined} onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="tx-dialog" role="dialog" aria-modal="true" style={wide ? { width: 'min(560px, 100%)' } : undefined}>
         <header>
           <h2>{title}</h2>

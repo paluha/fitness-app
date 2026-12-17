@@ -63,6 +63,7 @@ model User {
   // AI-чат: история сообщений с ассистентом
   chatMessages  ChatMessage[]
   chatAttachments ChatAttachment[]
+  exerciseMedia ExerciseMedia[]
   ouraConnection  OuraConnection?
   ouraDaily       OuraDaily[]
 
@@ -117,6 +118,24 @@ model ChatAttachment {
 
   @@index([userId, createdAt])
   @@index([messageId])
+}
+
+// Гифка упражнения — сам файл.
+//
+// Фото лежат прямо в FitnessData.exerciseLibrary, а гифки отдельно: они
+// весят мегабайты, и библиотека с ними не пролезла бы в ответ сервера.
+// В библиотеке — ссылка /api/fitness/exercise-media/<id>.
+model ExerciseMedia {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String   // упражнение — тот же ключ, что в библиотеке
+  mimeType  String   // image/gif или image/webp
+  size      Int
+  data      Bytes
+  createdAt DateTime @default(now())
+
+  @@index([userId, name])
 }
 
 // Подключение кольца Oura: токены доступа и обновления.
