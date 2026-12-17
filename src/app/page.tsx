@@ -1693,6 +1693,84 @@ function SetTechPanel({
 }
 
 /**
+ * Фото упражнения: есть — открывает просмотрщик, нет — выбор картинки.
+ *
+ * Общее для обычной карточки и кругов суперсета: пока кнопка жила только
+ * в карточке, в связке картинку было негде ни добавить, ни посмотреть.
+ */
+function ExercisePhoto({ ex, onUpdate, onImageSaved, onShowImage }: {
+  ex: Exercise;
+  onUpdate: (updates: Partial<Exercise>) => void;
+  onImageSaved?: (name: string, imageUrl: string) => void;
+  onShowImage?: (imageUrl: string, name: string) => void;
+}) {
+  const imageInputRef = useRef<HTMLInputElement>(null);
+
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    // Compress to base64
+    const canvas = document.createElement('canvas');
+    const img = new Image();
+    img.onload = () => {
+      const maxSize = 1200;
+      let w = img.width, h = img.height;
+      if (w > maxSize || h > maxSize) {
+        if (w > h) { h = (h / w) * maxSize; w = maxSize; }
+        else { w = (w / h) * maxSize; h = maxSize; }
+      }
+      canvas.width = w;
+      canvas.height = h;
+      canvas.getContext('2d')?.drawImage(img, 0, 0, w, h);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      onUpdate({ imageUrl: dataUrl });
+      // Save to exercise library
+      if (onImageSaved) onImageSaved(ex.name.toLowerCase().trim(), dataUrl);
+    };
+    img.src = URL.createObjectURL(file);
+    e.target.value = '';
+  };
+
+  return (
+    <>
+      {/* click() на поле всплывает как обычное нажатие: без остановки оно
+          доходило до шапки карточки и сворачивало её. */}
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/*"
+        style={{ display: 'none' }}
+        onClick={(e) => e.stopPropagation()}
+        onChange={handleImageUpload}
+      />
+      {ex.imageUrl ? (
+        <button
+          type="button"
+          className="tx-photo"
+          onClick={(e) => { e.stopPropagation(); onShowImage?.(ex.imageUrl!, ex.name); }}
+          /* Долгое нажатие больше не удаляет втихую: удалить и
+             заменить можно в просмотрщике, где это подписано. */
+          title={'Фото: ' + ex.name + ' — открыть, увеличить, заменить'}
+          aria-label={'Фото: ' + ex.name + ' — открыть'}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={ex.imageUrl} alt={ex.name} />
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="tx-photo is-empty"
+          onClick={(e) => { e.stopPropagation(); imageInputRef.current?.click(); }}
+          aria-label="Добавить фото"
+        >
+          <ImageIcon size={20} />
+        </button>
+      )}
+    </>
+  );
+}
+
+/**
  * Суперсет кругами: как его реально делают.
  *
  * A1 → сразу A2 → отдых → следующий круг. Раньше связка была только
@@ -1702,12 +1780,15 @@ function SetTechPanel({
  * Здесь один круг — одна строка со всеми упражнениями связки, отдых
  * один на круг, а не на каждое упражнение.
  */
-function SupersetRounds({ group, rounds, lastSets, onUpdateSet, restTime, restSignal, onRest }: {
+function SupersetRounds({ group, rounds, lastSets, onUpdateSet, onUpdateExercise, onImageSaved, onShowImage, restTime, restSignal, onRest }: {
   group: Exercise[];
   rounds: number;
   /** Подходы прошлого раза по id упражнения — те же, что в колонке карточки. */
   lastSets: Record<string, ExerciseSet[]>;
   onUpdateSet: (exId: string, setIdx: number, patch: Partial<ExerciseSet>) => void;
+  onUpdateExercise: (exId: string, updates: Partial<Exercise>) => void;
+  onImageSaved?: (name: string, imageUrl: string) => void;
+  onShowImage?: (imageUrl: string, name: string) => void;
   restTime: string;
   restSignal: number;
   onRest: () => void;
@@ -1772,12 +1853,26 @@ function SupersetRounds({ group, rounds, lastSets, onUpdateSet, restTime, restSi
                 : null;
               return (
                 <div className="tx-roundex" key={e.id}>
-                  <span className="tx-roundname">
-                    <b>{e.supersetId}{gi + 1}</b> {e.name}
-                  </span>
-                  {lastText && (
-                    <span className="tx-roundlast">в прошлый раз: {lastText}</span>
-                  )}
+                  <div className="tx-roundtop">
+                    <div className="tx-roundtitle">
+                      <span className="tx-roundname">
+                        <b>{e.supersetId}{gi + 1}</b>{e.name}
+                      </span>
+                      {lastText && (
+                        <span className="tx-roundlast">в прошлый раз: {lastText}</span>
+                      )}
+                    </div>
+                    {/* Когда показаны все круги, фото одно — в первом:
+                        в остальных оно бы просто повторялось. */}
+                    {(!showAll || r === 0) && (
+                      <ExercisePhoto
+                        ex={e}
+                        onUpdate={(updates) => onUpdateExercise(e.id, updates)}
+                        onImageSaved={onImageSaved}
+                        onShowImage={onShowImage}
+                      />
+                    )}
+                  </div>
                   <span className="tx-roundinputs">
                     <input
                       type="number"
@@ -1940,7 +2035,6 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
   const [showChart, setShowChart] = useState(false);
   const [showVideoModal, setShowVideoModal] = useState(false);
   const [videoUrlInput, setVideoUrlInput] = useState(ex.videoUrl || '');
-  const imageInputRef = useRef<HTMLInputElement>(null);
 
   // Auto-collapse when day closes
   useEffect(() => {
@@ -1962,31 +2056,6 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
     prevCompletedRef.current = ex.completed;
   }, [ex.completed, controlled]);
 
-
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    // Compress to base64
-    const canvas = document.createElement('canvas');
-    const img = new Image();
-    img.onload = () => {
-      const maxSize = 1200;
-      let w = img.width, h = img.height;
-      if (w > maxSize || h > maxSize) {
-        if (w > h) { h = (h / w) * maxSize; w = maxSize; }
-        else { w = (w / h) * maxSize; h = maxSize; }
-      }
-      canvas.width = w;
-      canvas.height = h;
-      canvas.getContext('2d')?.drawImage(img, 0, 0, w, h);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-      onUpdate({ imageUrl: dataUrl });
-      // Save to exercise library
-      if (onImageSaved) onImageSaved(ex.name.toLowerCase().trim(), dataUrl);
-    };
-    img.src = URL.createObjectURL(file);
-    e.target.value = '';
-  };
 
   return (
     <div
@@ -2035,30 +2104,7 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
 
         {/* Фото упражнения — в шапке карточки между названием и счётчиком,
             как в макете. В свёрнутой карточке скрыто (CSS .tx-ex:not(.is-open)). */}
-        <input ref={imageInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleImageUpload} />
-        {ex.imageUrl ? (
-          <button
-            type="button"
-            className="tx-photo"
-            onClick={(e) => { e.stopPropagation(); onShowImage?.(ex.imageUrl!, ex.name); }}
-            /* Долгое нажатие больше не удаляет втихую: удалить и
-               заменить можно в просмотрщике, где это подписано. */
-            title={'Фото: ' + ex.name + ' — открыть, увеличить, заменить'}
-            aria-label={'Фото: ' + ex.name + ' — открыть'}
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={ex.imageUrl} alt={ex.name} />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="tx-photo is-empty"
-            onClick={(e) => { e.stopPropagation(); imageInputRef.current?.click(); }}
-            aria-label="Добавить фото"
-          >
-            <ImageIcon size={20} />
-          </button>
-        )}
+        <ExercisePhoto ex={ex} onUpdate={onUpdate} onImageSaved={onImageSaved} onShowImage={onShowImage} />
 
         {/* Счётчик подходов */}
         <span className={['tx-excount', setsTotal > 0 && setsDone === setsTotal ? 'is-done' : ''].filter(Boolean).join(' ')}>
@@ -5773,6 +5819,15 @@ export default function FitnessPage() {
     nutDeleteMeal(recipeUndo.meal);
     setRecipeUndo(null);
   };
+  /** Новая картинка упражнения — в библиотеку, по имени. */
+  const keepExerciseImage = (name: string, url: string) => {
+    setExerciseLibrary(prev => ({ ...prev, [name]: url }));
+    void saveExerciseImage(name, url);
+  };
+  const openExerciseImage = (url: string, name: string) => {
+    setImageModal({ url, name });
+    document.body.style.overflow = 'hidden';
+  };
   const updateExercise = (workoutId: string, exerciseId: string, updates: Partial<Exercise>) => {
     userMadeChangeRef.current = true;
     // Связку закрываем, только когда она пройдена целиком — иначе
@@ -7189,11 +7244,15 @@ export default function FitnessPage() {
                       supersetGroup={supersetGroup}
                       lastSets={lastSetsByExerciseId[ex.id]}
                       exerciseLibrary={exerciseLibrary}
-                      onImageSaved={(name, url) => { setExerciseLibrary(prev => ({ ...prev, [name]: url })); void saveExerciseImage(name, url); }}
+                      onImageSaved={keepExerciseImage}
                       dayClosed={currentDayLog.dayClosed}
-                      onShowImage={(url, name) => { setImageModal({ url, name }); document.body.style.overflow = 'hidden'; }}
+                      onShowImage={openExerciseImage}
                       expanded={expandedExerciseId === ex.id}
-                      onToggleExpand={() => setExpandedExerciseId(prev => prev === ex.id ? null : ex.id)}
+                      /* В связке «по отдельности» закрытая карточка
+                         возвращает к раскрытой связке, а не сворачивает её. */
+                      onToggleExpand={() => setExpandedExerciseId(prev => prev === ex.id
+                        ? (ex.supersetId ? `${currentWorkout.id}-${ex.supersetId}` : null)
+                        : ex.id)}
                       onRestDone={() => goToNextExercise(currentWorkout.id, ex.id)}
                       /* Кроме этого упражнения незакрытых не осталось —
                          значит, оно закрывает тренировку. */
@@ -7221,7 +7280,11 @@ export default function FitnessPage() {
                   // Связка сворачивается так же, как обычное упражнение:
                   // раскрыта одна за раз. Иначе суперсет занимал экран
                   // целиком, а соседние упражнения были свёрнуты.
-                  const supOpen = expandedExerciseId === supKey;
+                  // В виде «по отдельности» раскрыта может быть и карточка
+                  // внутри: связка остаётся открытой, иначе нажатие на
+                  // упражнение сворачивало её целиком.
+                  const supOpen = expandedExerciseId === supKey
+                    || (!byRounds && groupExercises.some(e => e.id === expandedExerciseId));
                   const supDone = row.supRounds ? row.supRounds.done : 0;
                   const supPlan = row.supRounds ? row.supRounds.plan : 0;
                   // Свёрнутая связка — та же карточка, что у обычного
@@ -7320,6 +7383,9 @@ export default function FitnessPage() {
                           restTime={groupExercises[groupExercises.length - 1]?.restTime || row.ex.restTime}
                           restSignal={supersetRest[supKey] ?? 0}
                           onRest={() => setSupersetRest(prev => ({ ...prev, [supKey]: (prev[supKey] ?? 0) + 1 }))}
+                          onUpdateExercise={(exId, updates) => !viewingPastWorkout && updateExercise(currentWorkout.id, exId, updates)}
+                          onImageSaved={keepExerciseImage}
+                          onShowImage={openExerciseImage}
                           onUpdateSet={(exId, setIdx, patch) => {
                             if (viewingPastWorkout) return;
                             const target = groupExercises.find(e => e.id === exId);
@@ -7338,7 +7404,10 @@ export default function FitnessPage() {
                       <button
                         type="button"
                         className="tx-supmode"
-                        onClick={() => setSupersetByRounds(prev => ({ ...prev, [supKey]: !byRounds }))}
+                        onClick={() => {
+                          setSupersetByRounds(prev => ({ ...prev, [supKey]: !byRounds }));
+                          setExpandedExerciseId(supKey);
+                        }}
                       >
                         {byRounds ? 'показать упражнения по отдельности' : 'вернуться к кругам'}
                       </button>
