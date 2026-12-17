@@ -380,14 +380,12 @@ const MAX_REPS = 40;    // больше — похоже, что вес попа
 /** Выглядит ли число как target с потерянной цифрой: 7↔70, 15↔150. */
 const looksTruncated = (value: number, target: number) => {
   if (value <= 0 || target <= 0) return false;
-  const v = Math.round(value);
-  const t = Math.round(target);
-  // Не дописан нуль. Строго, без допуска: «9 при 100» — не потерянная
-  // цифра, и предлагать 100 было бы выдумкой.
-  if (v * 10 === t) return true;
+  // Не дописан нуль. Строго, без допуска и округления: «9 при 100» и
+  // «7.5 при 80» — не потерянная цифра, предлагать 100 было бы выдумкой.
+  if (value * 10 === target) return true;
   // Потеряна первая цифра: 40 вместо 140, 15 вместо 150.
-  const str = String(t);
-  if (str.length > 1 && Number(str.slice(1)) === v) return true;
+  const str = String(target);
+  if (str.length > 1 && Number(str.slice(1)) === value) return true;
   return false;
 };
 
@@ -1438,6 +1436,42 @@ const viewerAction: React.CSSProperties = {
   fontSize: '13px', fontWeight: 600, fontFamily: 'inherit', cursor: 'pointer',
 };
 
+/**
+ * Поле веса: целые и дробные — 7.5, 61.25.
+ *
+ * Не type="number": при русском регионе клавиатура айфона даёт запятую, а
+ * такое поле её не принимает. Здесь годятся и точка, и запятая. Набранное
+ * держим строкой, пока человек пишет: «7.» как число — уже 7, и точка
+ * исчезала бы прямо под пальцем.
+ */
+function WeightInput({ value, onChange, className, placeholder, ariaLabel }: {
+  value: number;
+  onChange: (weight: number) => void;
+  className?: string;
+  placeholder: string;
+  ariaLabel: string;
+}) {
+  const [typed, setTyped] = useState<string | null>(null);
+  return (
+    <input
+      className={className}
+      type="text"
+      inputMode="decimal"
+      autoComplete="off"
+      value={typed ?? (value ? String(value) : '')}
+      placeholder={placeholder}
+      aria-label={ariaLabel}
+      onChange={(e) => {
+        const next = e.target.value.trim().replace(',', '.');
+        if (!/^\d{0,4}(\.\d{0,2})?$/.test(next)) return;
+        setTyped(next);
+        onChange(parseFloat(next) || 0);
+      }}
+      onBlur={() => setTyped(null)}
+    />
+  );
+}
+
 /** Подписи техник: как называется в интерфейсе и как подписаны ступени. */
 const TECH_META: Record<SetTechnique, { label: string; step: string; hint: string }> = {
   drop: {
@@ -1663,13 +1697,11 @@ function SetTechPanel({
                   aria-label={`повторы, ${meta.step} ${di + 1}`}
                 />
                 <b>×</b>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  value={d.weight || ''}
+                <WeightInput
+                  value={d.weight}
                   placeholder={(di === 0 && planWeight ? String(planWeight) : '') || (lastSteps[di]?.weight ? String(lastSteps[di].weight) : 'вес')}
-                  onChange={(e) => onUpdateStep(di, { weight: parseInt(e.target.value, 10) || 0 })}
-                  aria-label={`вес, ${meta.step} ${di + 1}`}
+                  onChange={(weight) => onUpdateStep(di, { weight })}
+                  ariaLabel={`вес, ${meta.step} ${di + 1}`}
                 />
               </span>
               {autoStep ? <span /> : (
@@ -1870,13 +1902,11 @@ function SupersetRounds({ group, rounds, lastSets, onUpdateSet, onPickImage, onS
                       aria-label={`повторы, ${e.name}, круг ${r + 1}`}
                     />
                     <b>×</b>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      value={s.weight || ''}
+                    <WeightInput
+                      value={s.weight}
                       placeholder="вес"
-                      onChange={(ev) => onUpdateSet(e.id, r, { weight: parseInt(ev.target.value, 10) || 0 })}
-                      aria-label={`вес, ${e.name}, круг ${r + 1}`}
+                      onChange={(weight) => onUpdateSet(e.id, r, { weight })}
+                      ariaLabel={`вес, ${e.name}, круг ${r + 1}`}
                     />
                     <button
                       type="button"
@@ -2422,13 +2452,12 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
                       onChange={(e) => updateSet(i, { reps: parseInt(e.target.value, 10) || 0 })}
                       placeholder="0"
                     />
-                    <input
+                    <WeightInput
                       className={['tx-input', warn?.field === 'weight' ? 'is-warn' : ''].filter(Boolean).join(' ')}
-                      type="number"
-                      inputMode="numeric"
-                      value={s.weight || ''}
-                      onChange={(e) => updateSet(i, { weight: parseInt(e.target.value, 10) || 0 })}
+                      value={s.weight}
+                      onChange={(weight) => updateSet(i, { weight })}
                       placeholder="0"
+                      ariaLabel={`вес, подход ${i + 1}`}
                     />
                     <button
                       className={['tx-check', s.completed ? 'is-on' : ''].filter(Boolean).join(' ')}
