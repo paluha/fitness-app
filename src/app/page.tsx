@@ -1443,6 +1443,9 @@ const viewerAction: React.CSSProperties = {
  * такое поле её не принимает. Здесь годятся и точка, и запятая. Набранное
  * держим строкой, пока человек пишет: «7.» как число — уже 7, и точка
  * исчезала бы прямо под пальцем.
+ *
+ * Пока поле в работе, в нём стоит своя кнопка «.»: на части телефонов
+ * цифровая клавиатура открывается без точки, и 7.5 не набрать.
  */
 function WeightInput({ value, onChange, className, placeholder, ariaLabel }: {
   value: number;
@@ -1452,23 +1455,53 @@ function WeightInput({ value, onChange, className, placeholder, ariaLabel }: {
   ariaLabel: string;
 }) {
   const [typed, setTyped] = useState<string | null>(null);
+  const [focused, setFocused] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const shown = typed ?? (value ? String(value) : '');
+  const showDot = focused && !shown.includes('.');
+
+  const type = (raw: string) => {
+    const next = raw.trim().replace(',', '.');
+    if (!/^\d{0,4}(\.\d{0,2})?$/.test(next)) return;
+    setTyped(next);
+    onChange(parseFloat(next) || 0);
+  };
+  // На касание, а не на click: до click поле успевает потерять фокус,
+  // клавиатура закрывается, а сама кнопка исчезает.
+  const addDot = (e: React.PointerEvent) => {
+    e.preventDefault();
+    type((shown || '0') + '.');
+    const input = inputRef.current;
+    input?.focus();
+    requestAnimationFrame(() => input?.setSelectionRange(input.value.length, input.value.length));
+  };
+
   return (
-    <input
-      className={className}
-      type="text"
-      inputMode="decimal"
-      autoComplete="off"
-      value={typed ?? (value ? String(value) : '')}
-      placeholder={placeholder}
-      aria-label={ariaLabel}
-      onChange={(e) => {
-        const next = e.target.value.trim().replace(',', '.');
-        if (!/^\d{0,4}(\.\d{0,2})?$/.test(next)) return;
-        setTyped(next);
-        onChange(parseFloat(next) || 0);
-      }}
-      onBlur={() => setTyped(null)}
-    />
+    <span className={['tx-weight', showDot ? 'has-dot' : ''].filter(Boolean).join(' ')}>
+      <input
+        ref={inputRef}
+        className={className}
+        type="text"
+        inputMode="decimal"
+        autoComplete="off"
+        value={shown}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        onChange={(e) => type(e.target.value)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => { setTyped(null); setFocused(false); }}
+      />
+      {showDot && (
+        <button
+          type="button"
+          className="tx-dotkey"
+          tabIndex={-1}
+          aria-label="Поставить точку"
+          onPointerDown={addDot}
+          onMouseDown={(e) => e.preventDefault()}
+        />
+      )}
+    </span>
   );
 }
 

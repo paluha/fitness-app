@@ -617,6 +617,15 @@
 .tx-roundfoot, .tx-roundrestwrap { border-color: var(--border); }
 .tx-input, .tx-roundinputs input { height: 42px; border-radius: 8px; }
 .tx-check { height: 42px; width: 42px; border-radius: 8px; flex-shrink: 0; }
+/* Поле веса: пока в нём пишут, справа своя кнопка «.» */
+.tx-weight { position: relative; display: block; min-width: 0; }
+.tx-weight input { width: 100%; }
+.tx-weight.has-dot input { padding-right: 36px; }
+.tx-dotkey { position: absolute; top: 3px; right: 3px; bottom: 3px; width: 34px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; background: #ece5db; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
+.tx-dotkey::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: #302b24; }
+.tx-dotkey:active { background: #ddd3c5; }
+.tx-roundinputs .tx-weight { flex: 1; }
+.tx-stepinputs .tx-weight { width: 84px; }
 .tx-stepper { height: 42px; box-sizing: border-box; padding: 2px; border-radius: 8px; }
 .tx-stepper button { height: 36px; width: 36px; }
 .tx-stepper b { min-width: 42px; font-size: 13px; }
