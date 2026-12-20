@@ -626,6 +626,17 @@
 .tx-dotkey:active { background: #ddd3c5; }
 .tx-roundinputs .tx-weight { flex: 1; }
 .tx-stepinputs .tx-weight { width: 84px; }
+/* Секундомер удержания (планка): та же полоса, что у отдыха, но цифры
+   крупнее — на них смотрят с пола — и кнопка залита. */
+.tx-hold .rest-label { font-size: 12px; opacity: .85; }
+.tx-hold .rest-time { font-size: 40px; }
+.tx-hold.is-reached { background: #f2f6ef; color: #55764d; }
+.tx-holdbtns { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.tx-hold .tx-holdmain { min-width: 84px; padding: 0 16px; border-radius: 9px; background: #302b24; color: #fff; font-size: 15px; font-weight: 600; }
+.tx-hold.is-running .tx-holdmain { background: #b65334; }
+.tx-hold.is-reached .tx-holdmain { background: #55764d; }
+.tx-roundex .tx-hold { margin: 2px 0 4px; }
+.tx-wide { grid-column: span 2; }
 .tx-stepper { height: 42px; box-sizing: border-box; padding: 2px; border-radius: 8px; }
 .tx-stepper button { height: 36px; width: 36px; }
 .tx-stepper b { min-width: 42px; font-size: 13px; }

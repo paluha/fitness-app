@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { Prisma } from '@prisma/client';
+import { setHasData } from '@/lib/timed-sets';
 
 // GET /api/fitness/workout-log?since=<iso>  — pull rows changed after a timestamp (diff sync).
 // GET /api/fitness/workout-log?date=YYYY-MM-DD  — pull all rows for a specific day.
@@ -107,10 +108,8 @@ export async function PATCH(request: Request) {
       // (офлайн-старт со старым бэкапом) может прислать completed=true с
       // подходами 0×0 поверх реальных весов. Повторная отметка выполненности
       // не должна стирать сохранённые подходы — нули игнорируем, флаг применяем.
-      const setWeight = (v: unknown) => (v && typeof v === 'object' ? ((v as { weight?: number }).weight || 0) : 0);
-      const setReps = (v: unknown) => (v && typeof v === 'object' ? ((v as { reps?: number }).reps || 0) : 0);
-      const isAllZero = (v: unknown) => Array.isArray(v) && v.length > 0 && v.every(x => setWeight(x) === 0 && setReps(x) === 0);
-      const hasReal = (v: unknown) => Array.isArray(v) && v.some(x => setWeight(x) > 0 || setReps(x) > 0);
+      const isAllZero = (v: unknown) => Array.isArray(v) && v.length > 0 && !v.some(setHasData);
+      const hasReal = (v: unknown) => Array.isArray(v) && v.some(setHasData);
       let actualSetsIn = it.actualSets;
       if (it.completed && isAllZero(actualSetsIn) && hasReal(existing?.actualSets)) {
         actualSetsIn = undefined;

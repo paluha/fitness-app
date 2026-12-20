@@ -46,6 +46,7 @@ import { activityShort, customActivityNames, dayActivities, type DayActivity } f
 import { frequentMeals } from '@/lib/quick-meals';
 import { nextRestAlarmId, scheduleRestAlarm, clearRestAlarm } from '@/lib/rest-alarm';
 import { DayActivities } from '@/components/DayActivities';
+import { type HoldTarget, bestDoneSet, holdSeconds, holdTarget, holdTargetText, isTimedExercise, planHasWeight, setHasData, setResultText } from '@/lib/timed-sets';
 
 // Parse rest time string like "2-3 мин" or "3 мин" to seconds
 function parseRestTime(restTime: string | undefined | null): number {
@@ -87,9 +88,158 @@ function formatTime(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+/** Колокольчик таймеров: конец отдыха и достигнутая цель секундомера. */
+function useChime() {
+  const audioContextRef = useRef<AudioContext | null>(null);
+  // Приятный «фитнесовый» сигнал: мягкий двухнотный колокольчик (E5→A5)
+  // с обертоном и длинным затуханием, повторяется дважды.
+  const play = useCallback(() => {
+    try {
+      if (!audioContextRef.current) {
+        audioContextRef.current = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+      }
+      const ctx = audioContextRef.current;
+      if (ctx.state === 'suspended') ctx.resume();
+      const chime = (freq: number, at: number) => {
+        const t = ctx.currentTime + at;
+        for (const [mult, vol] of [[1, 0.22], [2, 0.07]] as const) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.type = 'sine';
+          osc.frequency.value = freq * mult;
+          gain.gain.setValueAtTime(0.0001, t);
+          gain.gain.exponentialRampToValueAtTime(vol, t + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
+          osc.start(t);
+          osc.stop(t + 0.65);
+        }
+      };
+      chime(659.25, 0);      // E5
+      chime(880, 0.22);      // A5
+      chime(659.25, 0.9);
+      chime(880, 1.12);
+    } catch {
+      console.log('Audio not supported');
+    }
+  }, []);
+
+  // Звук, который прозвучит сам через минуту, iPhone разрешает только
+  // если его «разбудили» касанием. Молчим, но будим — в момент «Старт».
+  const prepare = useCallback(() => {
+    try {
+      audioContextRef.current ??= new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+      if (audioContextRef.current.state === 'suspended') audioContextRef.current.resume();
+    } catch { /* без звука — не критично */ }
+  }, []);
+
+  return { play, prepare };
+}
+
+function useWakeLock(active: boolean) {
+  // Пока таймер идёт — не даём экрану погаснуть (Wake Lock, где поддерживается)
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const acquire = async () => {
+      try {
+        const wl = await (navigator as unknown as { wakeLock?: { request: (t: string) => Promise<{ release: () => Promise<void> }> } }).wakeLock?.request('screen');
+        if (wl) { if (cancelled) wl.release(); else wakeLockRef.current = wl; }
+      } catch { /* не поддерживается — не критично */ }
+    };
+    const release = () => {
+      try { wakeLockRef.current?.release(); } catch { /* ignore */ }
+      wakeLockRef.current = null;
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && active) acquire();
+    };
+    if (active) {
+      acquire();
+      document.addEventListener('visibilitychange', onVisible);
+    }
+    return () => {
+      cancelled = true;
+      release();
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [active]);
+}
+
+/**
+ * Секундомер удержания: планка, вис. Считает вверх от «Старт», «Стоп»
+ * записывает секунды в подход. Время берётся по часам — как у отдыха,
+ * поэтому свёрнутое приложение счёт не сбивает.
+ *
+ * Момент старта хранит родитель: иначе случайно свёрнутая карточка
+ * теряла бы идущий подход.
+ */
+function HoldTimer({ label, target, startedAt, onStart, onStop, onCancel }: {
+  label?: string;
+  target: HoldTarget | null;
+  startedAt: number | null;
+  onStart: () => void;
+  onStop: () => void;
+  onCancel: () => void;
+}) {
+  const running = startedAt !== null;
+  const [elapsed, setElapsed] = useState(0);
+  const { play, prepare } = useChime();
+  useWakeLock(running);
+  const goal = target?.max ?? 0;
+
+  useEffect(() => {
+    if (startedAt === null) return;
+    // Карточку открыли, когда цель уже позади, — второй раз не звеним.
+    let rung = goal <= 0 || holdSeconds(startedAt) >= goal;
+    const check = () => {
+      const sec = holdSeconds(startedAt);
+      setElapsed(sec);
+      if (!rung && sec >= goal) { rung = true; play(); }
+    };
+    check();
+    const timer = setInterval(check, 250);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [startedAt, goal, play]);
+
+  const shown = running ? elapsed : 0;
+  const reached = running && !!target && shown >= target.min;
+  const goalText = holdTargetText(target);
+  const caption = reached
+    ? `Цель есть · ${goalText.replace('цель ', '')}`
+    : [running ? 'Держи' : label, goalText].filter(Boolean).join(' · ') || 'Секундомер';
+
+  return (
+    <div className={['tx-rest', 'tx-hold', running ? 'is-running' : '', reached ? 'is-reached' : ''].filter(Boolean).join(' ')}>
+      <span className="rest-state">
+        <span className="rest-label">{caption.charAt(0).toUpperCase() + caption.slice(1)}</span>
+        <span className="rest-time" role="timer">{formatTime(shown)}</span>
+      </span>
+      <span className="tx-holdbtns">
+        {running && <button type="button" onClick={onCancel}>Сброс</button>}
+        <button
+          type="button"
+          className="tx-holdmain"
+          onClick={() => { if (running) onStop(); else { prepare(); onStart(); } }}
+        >
+          {running ? 'Стоп' : 'Старт'}
+        </button>
+      </span>
+    </div>
+  );
+}
+
 // Rest Timer Component
-function RestTimer({ restTime, startSignal, stopSignal, onSecondsChange, idleLabel, onFinish, alarmBody }: {
+function RestTimer({ restTime, startSignal, stopSignal, onSecondsChange, idleLabel, hideIdle, onFinish, alarmBody }: {
   restTime: string;
+  // Не показывать полосу, пока отдых не идёт: у упражнений на время рядом
+  // стоит секундомер, и два «Старт» подряд путали бы.
+  hideIdle?: boolean;
   // Текст уведомления о конце отдыха, если приложение свёрнуто.
   alarmBody?: string;
   // Подпись до запуска: в суперсете отдых относится к КРУГУ, а не к
@@ -131,74 +281,15 @@ function RestTimer({ restTime, startSignal, stopSignal, onSecondsChange, idleLab
    */
   const [timeLeft, setTimeLeft] = useState(totalSeconds);
   const intervalRef = useRef<NodeJS.Timeout | null>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
+  const { play: playBeep } = useChime();
   const [alarmId] = useState(nextRestAlarmId);
   // iPhone подтвердил, что сыграет сигнал сам (см. lib/rest-alarm).
   const alarmArmedRef = useRef(false);
 
   const isRunning = deadline !== null;
 
-  // Приятный «фитнесовый» сигнал: мягкий двухнотный колокольчик (E5→A5)
-  // с обертоном и длинным затуханием, повторяется дважды.
-  const playBeep = useCallback(() => {
-    try {
-      if (!audioContextRef.current) {
-        audioContextRef.current = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
-      }
-      const ctx = audioContextRef.current;
-      if (ctx.state === 'suspended') ctx.resume();
-      const chime = (freq: number, at: number) => {
-        const t = ctx.currentTime + at;
-        for (const [mult, vol] of [[1, 0.22], [2, 0.07]] as const) {
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.type = 'sine';
-          osc.frequency.value = freq * mult;
-          gain.gain.setValueAtTime(0.0001, t);
-          gain.gain.exponentialRampToValueAtTime(vol, t + 0.02);
-          gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
-          osc.start(t);
-          osc.stop(t + 0.65);
-        }
-      };
-      chime(659.25, 0);      // E5
-      chime(880, 0.22);      // A5
-      chime(659.25, 0.9);
-      chime(880, 1.12);
-    } catch {
-      console.log('Audio not supported');
-    }
-  }, []);
-
-  // Пока таймер идёт — не даём экрану погаснуть (Wake Lock, где поддерживается)
-  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    const acquire = async () => {
-      try {
-        const wl = await (navigator as unknown as { wakeLock?: { request: (t: string) => Promise<{ release: () => Promise<void> }> } }).wakeLock?.request('screen');
-        if (wl) { if (cancelled) wl.release(); else wakeLockRef.current = wl; }
-      } catch { /* не поддерживается — не критично */ }
-    };
-    const release = () => {
-      try { wakeLockRef.current?.release(); } catch { /* ignore */ }
-      wakeLockRef.current = null;
-    };
-    const onVisible = () => {
-      if (document.visibilityState === 'visible' && isRunning) acquire();
-    };
-    if (isRunning) {
-      acquire();
-      document.addEventListener('visibilitychange', onVisible);
-    }
-    return () => {
-      cancelled = true;
-      release();
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [isRunning]);
+  // Пока таймер идёт — не даём экрану погаснуть
+  useWakeLock(isRunning);
 
   /**
    * Завершение отдыха. Вызывается и тиком, и возвратом на экран: если
@@ -326,6 +417,8 @@ function RestTimer({ restTime, startSignal, stopSignal, onSecondsChange, idleLab
   };
 
   const progress = ((totalSeconds - timeLeft) / totalSeconds) * 100;
+
+  if (hideIdle && !isRunning && !isFinished && timeLeft >= totalSeconds) return null;
 
   // Вид по макету: одна бежевая полоса вместо синей кнопки Play.
   // Идёт отдых — оранжевая с обратным отсчётом, закончился — зелёная.
@@ -478,6 +571,8 @@ export interface ExerciseSet {
   reps: number;
   weight: number;   // pounds
   completed: boolean;
+  /** Сколько держал, в секундах: планка, вис. Повторов у них нет. */
+  seconds?: number;
   /**
    * Подход сделан до отказа — последнее повторение далось на пределе.
    * Нужно и для истории, и для ИИ: при работе до отказа прогрессия и
@@ -658,7 +753,7 @@ const programSpan = (
     // статистику попадать не должна.
     const done = exs.filter(e => {
       const sets = (e as { sets?: ExerciseSet[] }).sets;
-      return Array.isArray(sets) && sets.some(x => (x.weight || 0) > 0 || (x.reps || 0) > 0);
+      return Array.isArray(sets) && sets.some(setHasData);
     });
     if (done.length === 0) continue;
 
@@ -1838,7 +1933,9 @@ function ExercisePhoto({ ex, onPickImage, onShowImage }: {
  * Здесь один круг — одна строка со всеми упражнениями связки, отдых
  * один на круг, а не на каждое упражнение.
  */
-function SupersetRounds({ group, rounds, lastSets, onUpdateSet, onPickImage, onShowImage, restTime, restSignal, onRest }: {
+function SupersetRounds({ dayKey, group, rounds, lastSets, onUpdateSet, onPickImage, onShowImage, restTime, restSignal, onRest }: {
+  /** День и тренировка: идущий секундомер не должен переехать в другой день. */
+  dayKey: string;
   group: Exercise[];
   rounds: number;
   /** Подходы прошлого раза по id упражнения — те же, что в колонке карточки. */
@@ -1862,6 +1959,8 @@ function SupersetRounds({ group, rounds, lastSets, onUpdateSet, onPickImage, onS
    */
   const [picked, setPicked] = useState<number | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const [hold, setHold] = useState<{ key: string; at: number } | null>(null);
+  const [restStop, setRestStop] = useState(0);
   const shown = picked ?? currentRound ?? rounds - 1;
   const allDone = currentRound === undefined;
 
@@ -1905,9 +2004,28 @@ function SupersetRounds({ group, rounds, lastSets, onUpdateSet, onPickImage, onS
               // нет, и вес приходилось вспоминать — пишем под названием,
               // в порядке полей ввода: повторы × вес.
               const last = lastSets[e.id]?.[r];
-              const lastText = last && (last.reps > 0 || last.weight > 0)
-                ? (last.weight > 0 ? `${last.reps} × ${last.weight} lb` : `${last.reps} повт`)
+              const lastText = last && setHasData(last)
+                ? (last.seconds || !last.weight ? setResultText(last) : `${last.reps} × ${last.weight} lb`)
                 : null;
+              const timed = isTimedExercise(e);
+              const withWeight = !timed || planHasWeight(e.plannedSets) || s.weight > 0 || (last?.weight ?? 0) > 0;
+              const holdKey = `${dayKey}|${e.id}|${r}`;
+              const holdAt = hold?.key === holdKey && !s.completed ? hold.at : null;
+              const mark = (next: boolean) => {
+                // Галочка при идущем секундомере — тот же «Стоп».
+                const held = holdAt !== null ? holdSeconds(holdAt) : 0;
+                if (holdAt !== null) setHold(null);
+                onUpdateSet(e.id, r, { completed: next, ...(held > 0 ? { seconds: held } : {}) });
+                // Отметили ПОСЛЕДНЕЕ упражнение круга — круг
+                // закрыт, запускаем отдых сами: в зале руки
+                // заняты, лишнее нажатие ни к чему.
+                if (next && gi === group.length - 1
+                  && group.slice(0, -1).every(o => setsOf(o)[r]?.completed)) {
+                  onRest();
+                  // Круг закрыт — показываем следующий: там таймер
+                  setPicked(null);
+                }
+              };
               return (
                 <div className="tx-roundex" key={e.id}>
                   <div className="tx-roundtop">
@@ -1925,38 +2043,42 @@ function SupersetRounds({ group, rounds, lastSets, onUpdateSet, onPickImage, onS
                       <ExercisePhoto ex={e} onPickImage={onPickImage} onShowImage={onShowImage} />
                     )}
                   </div>
+                  {timed && !s.completed && (
+                    <HoldTimer
+                      target={holdTarget(e)}
+                      startedAt={holdAt}
+                      onStart={() => { setRestStop(v => v + 1); setHold({ key: holdKey, at: Date.now() }); }}
+                      onStop={() => mark(true)}
+                      onCancel={() => setHold(null)}
+                    />
+                  )}
                   <span className="tx-roundinputs">
                     <input
                       type="number"
                       inputMode="numeric"
-                      value={s.reps || ''}
-                      placeholder="повт"
-                      onChange={(ev) => onUpdateSet(e.id, r, { reps: parseInt(ev.target.value, 10) || 0 })}
-                      aria-label={`повторы, ${e.name}, круг ${r + 1}`}
+                      value={(timed ? s.seconds : s.reps) || ''}
+                      placeholder={timed ? 'сек' : 'повт'}
+                      onChange={(ev) => {
+                        const v = parseInt(ev.target.value, 10) || 0;
+                        onUpdateSet(e.id, r, timed ? { seconds: v } : { reps: v });
+                      }}
+                      aria-label={`${timed ? 'секунды' : 'повторы'}, ${e.name}, круг ${r + 1}`}
                     />
-                    <b>×</b>
-                    <WeightInput
-                      value={s.weight}
-                      placeholder="вес"
-                      onChange={(weight) => onUpdateSet(e.id, r, { weight })}
-                      ariaLabel={`вес, ${e.name}, круг ${r + 1}`}
-                    />
+                    {withWeight && (
+                      <>
+                        <b>×</b>
+                        <WeightInput
+                          value={s.weight}
+                          placeholder="вес"
+                          onChange={(weight) => onUpdateSet(e.id, r, { weight })}
+                          ariaLabel={`вес, ${e.name}, круг ${r + 1}`}
+                        />
+                      </>
+                    )}
                     <button
                       type="button"
                       className={['tx-check', s.completed ? 'is-on' : ''].filter(Boolean).join(' ')}
-                      onClick={() => {
-                        const next = !s.completed;
-                        onUpdateSet(e.id, r, { completed: next });
-                        // Отметили ПОСЛЕДНЕЕ упражнение круга — круг
-                        // закрыт, запускаем отдых сами: в зале руки
-                        // заняты, лишнее нажатие ни к чему.
-                        if (next && gi === group.length - 1
-                          && group.slice(0, -1).every(o => setsOf(o)[r]?.completed)) {
-                          onRest();
-                          // Круг закрыт — показываем следующий: там таймер
-                          setPicked(null);
-                        }
-                      }}
+                      onClick={() => mark(!s.completed)}
                       aria-label={`отметить ${e.name}, круг ${r + 1}`}
                     >
                       <Check size={15} strokeWidth={s.completed ? 3 : 2} />
@@ -1987,7 +2109,7 @@ function SupersetRounds({ group, rounds, lastSets, onUpdateSet, onPickImage, onS
         экземпляр пропускал сигнал «старт» — отдых после круга сам не
         запускался. Здесь экземпляр живёт, пока открыт суперсет. */}
     <div className="tx-roundrestwrap tx-roundrest">
-      <RestTimer restTime={restTime} startSignal={restSignal} idleLabel="Отдых после круга" alarmBody="Можно начинать следующий круг" />
+      <RestTimer restTime={restTime} startSignal={restSignal} stopSignal={restStop} idleLabel="Отдых после круга" alarmBody="Можно начинать следующий круг" />
     </div>
     {rounds > 1 && (
       <div className="tx-roundnav">
@@ -2010,9 +2132,11 @@ function SupersetRounds({ group, rounds, lastSets, onUpdateSet, onPickImage, onS
 }
 
 // Beautiful Exercise Card Component
-function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHistory, lastSets, exerciseLibrary, onPickImage, dayClosed, onShowImage, expanded: expandedProp, onToggleExpand, muscleLabel, lastLabel, supersetPos, supersetGroup, onRestDone, isLastPending }: {
+function ExerciseCard({ ex, idx, dayKey, onToggle, onUpdate, progressHistory, weightHistory, lastSets, exerciseLibrary, onPickImage, dayClosed, onShowImage, expanded: expandedProp, onToggleExpand, muscleLabel, lastLabel, supersetPos, supersetGroup, onRestDone, isLastPending }: {
   ex: Exercise;
   idx: number;
+  /** День и тренировка: идущий секундомер не должен переехать в другой день. */
+  dayKey: string;
   /** Отдых после закрытого упражнения истёк — родитель откроет следующее. */
   onRestDone?: () => void;
   /**
@@ -2076,11 +2200,51 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
   const summarySets: ExerciseSet[] = ex.sets ?? makeInitialSets(ex.plannedSets);
   const setsTotal = summarySets.length;
   const setsDone = summarySets.filter(st => st.completed).length;
-  const bestSet = summarySets
-    .filter(st => st.completed && (st.reps > 0 || st.weight > 0))
-    .reduce<ExerciseSet | null>((best, st) => (
-      !best || st.weight > best.weight || (st.weight === best.weight && st.reps > best.reps) ? st : best
-    ), null);
+  const bestSet = bestDoneSet(summarySets);
+
+  // Упражнение на время (планка): вместо повторов и веса — секундомер.
+  const timed = isTimedExercise(ex);
+  const withWeight = !timed || planHasWeight(ex.plannedSets)
+    || summarySets.some(s => s.weight > 0) || (lastSets ?? []).some(s => s.weight > 0);
+  const currentIdx = summarySets.findIndex(s => !s.completed);
+  const [hold, setHold] = useState<{ key: string; at: number } | null>(null);
+  const holdKey = `${dayKey}|${ex.id}`;
+  const holdAt = hold?.key === holdKey && !ex.completed ? hold.at : null;
+
+  const updateSet = (i: number, patch: Partial<ExerciseSet>) => {
+    const next = summarySets.map((s, j) => j === i ? { ...s, ...patch } : s);
+    const allDone = next.length > 0 && next.every(s => s.completed);
+    // Отдых ведём только по отметке подхода (не по правке цифр):
+    // отметили — пошёл отсчёт, закрыли последний — гасим.
+    //
+    // В суперсете отдыха между подходами нет: после упражнения
+    // сразу идёт парное, отдых — только после всей связки. Её
+    // последнее упражнение отдых запускает, остальные — нет.
+    //
+    // Раньше здесь стояло «упражнение закрыто целиком — гасим
+    // отдых». Но закрывает его как раз ПОСЛЕДНЯЯ отметка, то
+    // есть на самый частый случай («отметил подход — хочу
+    // отдыхать») таймер не стартовал вовсе. Отдыхать после
+    // последнего подхода нужно так же: впереди либо следующее
+    // упражнение, либо конец тренировки, и пауза всё равно
+    // нужна. Гасим только когда отметку СНИМАЮТ.
+    if (patch.completed === true) {
+      // Последнее упражнение тренировки и это его последний
+      // подход — отдыхать не от чего, впереди ничего нет.
+      const closesWorkout = isLastPending && next.every(s => s.completed);
+      if (supersetPos === 'inner' || closesWorkout) setRestStop(v => v + 1);
+      else setRestStart(v => v + 1);
+    } else if (patch.completed === false) {
+      setRestStop(v => v + 1);
+    }
+    onUpdate({ sets: next, completed: allDone });
+  };
+  /** «Стоп»: секунды уходят в текущий подход, он отмечен, пошёл отдых. */
+  const finishHold = () => {
+    const seconds = holdAt !== null ? holdSeconds(holdAt) : 0;
+    setHold(null);
+    if (seconds > 0 && currentIdx >= 0) updateSet(currentIdx, { seconds, completed: true });
+  };
   const [showHistory, setShowHistory] = useState(false);
   const [showChart, setShowChart] = useState(false);
   const [showVideoModal, setShowVideoModal] = useState(false);
@@ -2146,7 +2310,7 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
                   «забыл записать», а норма, и «0 lb × 22» читается как
                   ошибка. */}
               {setsDone}/{setsTotal} подхода{bestSet
-                ? (bestSet.weight > 0 ? ` · ${bestSet.weight} lb × ${bestSet.reps}` : ` · ${bestSet.reps} повт`)
+                ? ` · ${setResultText(bestSet)}`
                 : setsDone > 0 ? '' : ' · ещё не начато'}
             </span>
           )}
@@ -2164,11 +2328,26 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
         {/* Круглая галочка выполнения — справа */}
         <div
           className={['checkbox-animated', 'status-transition', 'tx-excheck', ex.completed ? 'is-on' : ''].filter(Boolean).join(' ')}
-          onClick={(e) => { e.stopPropagation(); onToggle(); }}
+          onClick={(e) => { e.stopPropagation(); setHold(null); onToggle(); }}
         >
           {ex.completed && <Check size={14} strokeWidth={3} />}
         </div>
       </div>
+
+      {/* Секундомер стоит над отдыхом: кнопка «Стоп» остаётся под пальцем,
+          а полоса отдыха появляется ниже неё. */}
+      {expanded && timed && !ex.completed && !dayClosed && (
+        <div style={{ padding: '0 12px', marginTop: '8px' }}>
+          <HoldTimer
+            label={`Подход ${currentIdx + 1}`}
+            target={holdTarget(ex)}
+            startedAt={holdAt}
+            onStart={() => { setRestStop(v => v + 1); setHold({ key: holdKey, at: Date.now() }); }}
+            onStop={finishHold}
+            onCancel={() => setHold(null)}
+          />
+        </div>
+      )}
 
       {/* Таймер отдыха живёт ВЫШЕ ветвления «выполнено / не выполнено».
           Иначе на последнем подходе он размонтировался вместе с блоком
@@ -2181,6 +2360,7 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
             restTime={ex.restTime}
             startSignal={restStart}
             stopSignal={restStop}
+            hideIdle={timed}
             /* Отдых закончился на ЗАКРЫТОМ упражнении — пора к
                следующему. Пока упражнение не закрыто, остаёмся: впереди
                ещё подходы. */
@@ -2257,37 +2437,9 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
             // Рабочий вес прошлой тренировки: с ним сверяем первый подход,
             // когда внутри упражнения сравнивать ещё не с чем.
             const prevMaxWeight = Math.max(0, ...(lastSets ?? []).map(x => x.weight || 0));
-            const updateSet = (i: number, patch: Partial<ExerciseSet>) => {
-              const next = sets.map((s, j) => j === i ? { ...s, ...patch } : s);
-              const allDone = next.length > 0 && next.every(s => s.completed);
-              // Отдых ведём только по отметке подхода (не по правке цифр):
-              // отметили — пошёл отсчёт, закрыли последний — гасим.
-              //
-              // В суперсете отдыха между подходами нет: после упражнения
-              // сразу идёт парное, отдых — только после всей связки. Её
-              // последнее упражнение отдых запускает, остальные — нет.
-              //
-              // Раньше здесь стояло «упражнение закрыто целиком — гасим
-              // отдых». Но закрывает его как раз ПОСЛЕДНЯЯ отметка, то
-              // есть на самый частый случай («отметил подход — хочу
-              // отдыхать») таймер не стартовал вовсе. Отдыхать после
-              // последнего подхода нужно так же: впереди либо следующее
-              // упражнение, либо конец тренировки, и пауза всё равно
-              // нужна. Гасим только когда отметку СНИМАЮТ.
-              if (patch.completed === true) {
-                // Последнее упражнение тренировки и это его последний
-                // подход — отдыхать не от чего, впереди ничего нет.
-                const closesWorkout = isLastPending && next.every(s => s.completed);
-                if (supersetPos === 'inner' || closesWorkout) setRestStop(v => v + 1);
-                else setRestStart(v => v + 1);
-              } else if (patch.completed === false) {
-                setRestStop(v => v + 1);
-              }
-              onUpdate({ sets: next, completed: allDone });
-            };
             const addSet = () => {
               const last = sets[sets.length - 1];
-              const next = [...sets, { reps: last?.reps || 0, weight: last?.weight || 0, completed: false }];
+              const next = [...sets, { reps: timed ? 0 : last?.reps || 0, weight: last?.weight || 0, completed: false }];
               onUpdate({ sets: next });
             };
             const removeSet = (i: number) => {
@@ -2336,10 +2488,9 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
               const next = sets.map(s => ({ ...s, completed: !allSetsDone }));
               const allDone = next.length > 0 && next.every(s => s.completed);
               setRestStop(v => v + 1); // «Выполнено»/«Снять все» — отдыхать не от чего
+              setHold(null);
               onUpdate({ sets: next, completed: allDone });
             };
-            // Первый неотмеченный подход — подсвечивается как текущий (по макету).
-            const currentIdx = sets.findIndex(s => !s.completed);
             return (
               <div style={{ marginTop: '8px', marginBottom: '10px' }}>
                 {/* Суперсет: объясняем, что делать. Одной плашки с меткой
@@ -2414,8 +2565,9 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
                           Записывай через <b>+ Кластер к подходу {sets.length}</b>.
                         </>
                       ) : (
-                        <><b>Подход {sets.length}</b> — до отказа: работай, пока
-                        повтор не перестанет получаться. Отметь через <b>+ техника для подхода {sets.length}</b> → <b>До отказа</b>.</>
+                        <><b>Подход {sets.length}</b> — до отказа: {timed
+                          ? 'держи, сколько сможешь'
+                          : 'работай, пока повтор не перестанет получаться'}. Отметь через <b>+ техника для подхода {sets.length}</b> → <b>До отказа</b>.</>
                       )}
                     </span>
                   </div>
@@ -2445,8 +2597,8 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
                 <div className="tx-grid tx-head">
                   <span>№</span>
                   <span>{lastLabel ?? 'Last'}</span>
-                  <span>ПОВТОРЫ</span>
-                  <span>LB</span>
+                  <span className={withWeight ? undefined : 'tx-wide'}>{timed ? 'СЕКУНДЫ' : 'ПОВТОРЫ'}</span>
+                  {withWeight && <span>LB</span>}
                   <span />
                 </div>
                 {sets.map((s, i) => {
@@ -2473,28 +2625,35 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
                     <span className="tx-last">
                       {/* Без веса — только повторы: «12×0» читалось как
                           ошибка записи, а у пресса и планки это норма. */}
-                      {last && (last.reps > 0 || last.weight > 0)
-                        ? (last.weight > 0 ? `${last.reps}×${last.weight}` : `${last.reps} повт`)
+                      {last && setHasData(last)
+                        ? (last.weight > 0 ? `${last.seconds || last.reps}×${last.weight}` : setResultText(last))
                         : '—'}
                     </span>
                     <input
-                      className={['tx-input', warn?.field === 'reps' ? 'is-warn' : ''].filter(Boolean).join(' ')}
+                      className={['tx-input', withWeight ? '' : 'tx-wide', warn?.field === 'reps' ? 'is-warn' : ''].filter(Boolean).join(' ')}
                       type="number"
                       inputMode="numeric"
-                      value={s.reps || ''}
-                      onChange={(e) => updateSet(i, { reps: parseInt(e.target.value, 10) || 0 })}
+                      value={(timed ? s.seconds : s.reps) || ''}
+                      onChange={(e) => {
+                        const v = parseInt(e.target.value, 10) || 0;
+                        updateSet(i, timed ? { seconds: v } : { reps: v });
+                      }}
                       placeholder="0"
+                      aria-label={`${timed ? 'секунды' : 'повторы'}, подход ${i + 1}`}
                     />
-                    <WeightInput
-                      className={['tx-input', warn?.field === 'weight' ? 'is-warn' : ''].filter(Boolean).join(' ')}
-                      value={s.weight}
-                      onChange={(weight) => updateSet(i, { weight })}
-                      placeholder="0"
-                      ariaLabel={`вес, подход ${i + 1}`}
-                    />
+                    {withWeight && (
+                      <WeightInput
+                        className={['tx-input', warn?.field === 'weight' ? 'is-warn' : ''].filter(Boolean).join(' ')}
+                        value={s.weight}
+                        onChange={(weight) => updateSet(i, { weight })}
+                        placeholder="0"
+                        ariaLabel={`вес, подход ${i + 1}`}
+                      />
+                    )}
                     <button
                       className={['tx-check', s.completed ? 'is-on' : ''].filter(Boolean).join(' ')}
-                      onClick={() => updateSet(i, { completed: !s.completed })}
+                      /* Галочка при идущем секундомере — тот же «Стоп» */
+                      onClick={() => (holdAt !== null && i === currentIdx ? finishHold() : updateSet(i, { completed: !s.completed }))}
                       onContextMenu={(e) => { e.preventDefault(); removeSet(i); }}
                       title="Right-click / long-press to remove this set"
                     >
@@ -2510,8 +2669,10 @@ function ExerciseCard({ ex, idx, onToggle, onUpdate, progressHistory, weightHist
                       уже что-то записано). Раньше условие начиналось с
                       s.completed, и кнопки вылезали под каждым отмеченным
                       подходом: дропсет делают в последнем, а не во всех. */}
+                  {/* У планки ни дропов, ни негативов — строка нужна, только
+                      если технику просит сама программа. */}
                   {((s.drops?.length ?? 0) > 0 || s.toFailure || s.negativeSec
-                    || i === sets.length - 1) && (
+                    || (i === sets.length - 1 && (!timed || ex.planDropSet || ex.planToFailure || ex.planTech))) && (
                     <SetTechPanel
                       set={s}
                       setNo={i + 1}
@@ -3421,9 +3582,9 @@ function exerciseHasProgress(ex: Exercise | undefined): boolean {
   // (см. upsertWorkoutLog), поэтому с сервера может прийти массив. Без этой
   // проверки .trim() падал и ронял весь экран тренировки.
   if (Array.isArray(ex.actualSets)) {
-    if ((ex.actualSets as ExerciseSet[]).some(s => s?.completed || (s?.reps ?? 0) > 0 || (s?.weight ?? 0) > 0)) return true;
+    if ((ex.actualSets as ExerciseSet[]).some(s => s?.completed || setHasData(s))) return true;
   } else if (typeof ex.actualSets === 'string' && ex.actualSets.trim().length > 0) return true;
-  if (Array.isArray(ex.sets) && ex.sets.some(s => s.completed || (s.reps ?? 0) > 0 || (s.weight ?? 0) > 0)) return true;
+  if (Array.isArray(ex.sets) && ex.sets.some(s => s.completed || setHasData(s))) return true;
   return false;
 }
 
@@ -5274,8 +5435,8 @@ export default function FitnessPage() {
         for (const src of [log.workoutDraft, log.workoutSnapshot]) {
           src?.exercises?.forEach(e => {
             const sets = (e as { sets?: ExerciseSet[] }).sets;
-            if (Array.isArray(sets) && sets.some(st => (st.weight || 0) > 0 || (st.reps || 0) > 0)) {
-              latestByName.set(e.name, e.name + ': ' + sets.map(st => (st.reps || 0) + 'x' + (st.weight || 0)).join(', ') + ' (' + d + ')');
+            if (Array.isArray(sets) && sets.some(setHasData)) {
+              latestByName.set(e.name, e.name + ': ' + sets.map(st => (st.seconds ? st.seconds + ' сек' + (st.weight ? ' x' + st.weight : '') : (st.reps || 0) + 'x' + (st.weight || 0))).join(', ') + ' (' + d + ')');
             }
           });
         }
@@ -5606,7 +5767,7 @@ export default function FitnessPage() {
   const draftSignature = currentDayLog.workoutDraft
     ? currentDayLog.workoutDraft.workoutId + ':' + currentDayLog.workoutDraft.exercises.map(e =>
         e.id + (e.completed ? '1' : '0') +
-        (Array.isArray(e.sets) ? e.sets.map(st => (st.completed ? '1' : '0') + (st.reps || 0) + 'x' + (st.weight || 0)).join(',') : '')
+        (Array.isArray(e.sets) ? e.sets.map(st => (st.completed ? '1' : '0') + (st.reps || 0) + 'x' + (st.weight || 0) + 's' + (st.seconds || 0)).join(',') : '')
       ).join('|')
     : 'none';
 
@@ -6689,7 +6850,7 @@ export default function FitnessPage() {
   const lastSetsByExerciseId = useMemo(() => {
     const map: Record<string, ExerciseSet[]> = {};
     const hasReal = (sets?: ExerciseSet[]) =>
-      Array.isArray(sets) && sets.some(st => (st.weight || 0) > 0 || (st.reps || 0) > 0);
+      Array.isArray(sets) && sets.some(setHasData);
     const nameOf = new Map(displayExercises.map(e => [e.id, e.name]));
 
     const dates = Object.keys(dayLogs).filter(d => d < dateKey).sort().reverse();
@@ -7430,6 +7591,7 @@ export default function FitnessPage() {
                       key={ex.id}
                       ex={ex}
                       idx={idx}
+                      dayKey={`${dateKey}|${workoutId}`}
                       onToggle={() => !viewingPastWorkout && updateExercise(currentWorkout.id, ex.id, { completed: !ex.completed })}
                       onUpdate={(updates) => !viewingPastWorkout && updateExercise(currentWorkout.id, ex.id, updates)}
                       progressHistory={progressHistory[exerciseKey] || []}
@@ -7490,13 +7652,8 @@ export default function FitnessPage() {
                     // Лучший подход каждого упражнения связки — как итог
                     // у обычной свёрнутой карточки, только через «+».
                     const results = groupExercises.flatMap(e => {
-                      const best = (e.sets ?? [])
-                        .filter(s => s.completed && (s.reps > 0 || s.weight > 0))
-                        .reduce<ExerciseSet | null>((b, s) => (
-                          !b || s.weight > b.weight || (s.weight === b.weight && s.reps > b.reps) ? s : b
-                        ), null);
-                      if (!best) return [];
-                      return [best.weight > 0 ? `${best.weight} lb × ${best.reps}` : `${best.reps} повт`];
+                      const best = bestDoneSet(e.sets ?? []);
+                      return best ? [setResultText(best)] : [];
                     });
                     out.push(
                       <div
@@ -7567,6 +7724,7 @@ export default function FitnessPage() {
                       </div>
                       {byRounds ? (
                         <SupersetRounds
+                          dayKey={`${dateKey}|${supKey}`}
                           group={groupExercises}
                           rounds={row.supRounds?.plan ?? 3}
                           lastSets={lastSetsByExerciseId}
@@ -9956,7 +10114,7 @@ export default function FitnessPage() {
                   />
                   <input
                     type="text"
-                    placeholder="Подходы (3x12)"
+                    placeholder="Подходы (3x12 или 3x45 сек)"
                     value={exerciseForm.plannedSets}
                     onChange={e => setExerciseForm({ ...exerciseForm, plannedSets: e.target.value })}
                     style={{ width: '100%' }}

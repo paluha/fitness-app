@@ -140,7 +140,7 @@ function dayExtras(dayLogs: unknown, n: number): unknown {
 }
 
 type DropStep = { weight?: number | string; reps?: number | string };
-type ExSet = { weight?: number | string; reps?: number | string; completed?: boolean; toFailure?: boolean; drops?: DropStep[] };
+type ExSet = { weight?: number | string; reps?: number | string; seconds?: number | string; completed?: boolean; toFailure?: boolean; drops?: DropStep[] };
 type DayExercise = { name?: string; completed?: boolean; sets?: ExSet[]; actualSets?: string; supersetId?: string };
 type DayEntry = { exercises?: DayExercise[] };
 
@@ -149,12 +149,15 @@ type DayEntry = { exercises?: DayExercise[] };
 function exerciseSets(e: DayExercise): string {
   if (Array.isArray(e.sets) && e.sets.length) {
     const parts = e.sets
-      .filter(s => s && (s.completed || s.reps || s.weight))
+      .filter(s => s && (s.completed || s.reps || s.weight || s.seconds))
       .map(s => {
         // Техники показываем прямо в подходе: без них ИИ не видит
         // реальную нагрузку и планирует прогрессию как для обычных
         // подходов. Дропсет — один подход со сбросами, а не три подхода.
-        let out = `${s.weight ?? '?'}×${s.reps ?? '?'}`;
+        // Планка и другие удержания — секунды, повторов у них нет.
+        let out = Number(s.seconds) > 0
+          ? `${Number(s.weight) > 0 ? `${s.weight}×` : ''}${s.seconds} сек`
+          : `${s.weight ?? '?'}×${s.reps ?? '?'}`;
         // Пустая ступень — добавили, но не заполнили: веса в ней нет.
         const drops = (Array.isArray(s.drops) ? s.drops : [])
           .filter(d => Number(d.weight) > 0 || Number(d.reps) > 0);
@@ -208,7 +211,7 @@ function buildWorkoutHistory(dayLogs: unknown, maxLines = 30, detailedDays = 8):
   const shown = rows.slice(0, maxLines).map((r, i) =>
     i < detailedDays && r.details.length ? r.line + '\n' + r.details.join('\n') : r.line
   );
-  const head = `Всего дней с тренировками: ${total}. Список (новые сверху; у свежих дней указаны подходы «вес×повторы»):`;
+  const head = `Всего дней с тренировками: ${total}. Список (новые сверху; у свежих дней указаны подходы «вес×повторы», у упражнений на время — секунды):`;
   return head + '\n' + shown.join('\n') + (total > maxLines ? `\n…и ещё ${total - maxLines} дней` : '');
 }
 
@@ -932,7 +935,7 @@ const EDIT_WORKOUT_TOOL: Anthropic.Tool = {
           type: 'object',
           properties: {
             name: { type: 'string', description: 'Название упражнения по-русски' },
-            plannedSets: { type: 'string', description: 'План: «80кг 3x8-10» или «3x12». Упражнения с весом тела (планка, подъём ног в висе, скручивания на полу, отжимания) — БЕЗ килограммов: «4x12-15».' },
+            plannedSets: { type: 'string', description: 'План: «80кг 3x8-10» или «3x12». Упражнения с весом тела (подъём ног в висе, скручивания на полу, отжимания) — БЕЗ килограммов: «4x12-15». Упражнения на время (планка, вис, «стульчик») — секундами: «3x45-60 сек».' },
             restTime: { type: 'string', description: 'Отдых: «2-3 мин»' },
             notes: { type: 'string', description: 'Короткая приписка: группа мышц или техника' },
             supersetId: { type: 'string', description: 'Метка суперсета («A»), одинаковая у упражнений связки; иначе пустая строка' },
@@ -983,7 +986,7 @@ const PROGRAM_TOOL: Anthropic.Tool = {
                 type: 'object',
                 properties: {
                   name: { type: 'string', description: 'Название упражнения по-русски' },
-                  plannedSets: { type: 'string', description: 'План: «40кг 3x10-12» или «3x15»; опирайся на рабочие веса пользователя. Упражнения с весом тела (планка, подъём ног в висе, скручивания на полу, отжимания) — БЕЗ килограммов: «4x12-15». Вес с тренажёра на них переносить нельзя.' },
+                  plannedSets: { type: 'string', description: 'План: «40кг 3x10-12» или «3x15»; опирайся на рабочие веса пользователя. Упражнения с весом тела (подъём ног в висе, скручивания на полу, отжимания) — БЕЗ килограммов: «4x12-15». Упражнения на время (планка, вис, «стульчик») — секундами: «3x45-60 сек». Вес с тренажёра на них переносить нельзя.' },
                   restTime: { type: 'string', description: 'Отдых: «2-3 мин»' },
                   notes: { type: 'string', description: 'Короткая приписка: группа мышц или техника' },
                   supersetId: { type: 'string', description: 'Только в продвинутом режиме: одинаковая метка («A», «B») у двух упражнений связки, идущих подряд. Иначе пустая строка.' },
