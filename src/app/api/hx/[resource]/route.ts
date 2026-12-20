@@ -5,6 +5,9 @@ import { HxInputError, bad, hxRoute, localDate, v } from '@/lib/hx/server';
 import { toCheckin, toDose, toEntry, toLab, toMed, toMedChange, toMetric, toReview, toSideEffect, toTask } from '@/lib/hx/map';
 import type { HxMetric } from '@/lib/hx/types';
 import { medPlan } from '@/lib/hx/brief';
+import { signParams } from '@/lib/hx/sign';
+
+const REPORT_SECTIONS = ['summary', 'bp', 'entries', 'meds', 'fx', 'labs', 'roadmap', 'oura'] as const;
 
 export const dynamic = 'force-dynamic';
 
@@ -285,6 +288,25 @@ export async function POST(request: Request, { params }: { params: Promise<{ res
           include: { files: { select: { id: true, name: true, mimeType: true, size: true } } },
         });
         return NextResponse.json({ lab: toLab(updated as unknown as Record<string, unknown>) });
+      }
+
+      case 'link': {
+        // Подписанная ссылка на 10 минут: файл анализа или отчёт открываются
+        // в Safari (на iPhone) без входа в приложение.
+        if (b.kind === 'file') {
+          const file = await prisma.hxLabFile.findFirst({ where: { id: String(b.id ?? ''), userId }, select: { id: true } });
+          if (!file) throw new HxInputError('файл не найден');
+          return NextResponse.json({ url: `/api/hx/files?${signParams({ id: file.id, u: userId })}` });
+        }
+        if (b.kind === 'report') {
+          const from = v.ymd(b.from, 'с'), to = v.ymd(b.to, 'по');
+          if (!from || !to || from > to) throw new HxInputError('период: выбери даты по порядку');
+          const format = v.oneOf(b.format, ['pdf', 'csv'] as const, 'формат') ?? 'pdf';
+          const sections = Array.isArray(b.sections) ? b.sections.filter((x): x is string => REPORT_SECTIONS.includes(x as never)) : [];
+          if (!sections.length) throw new HxInputError('отметь хотя бы один раздел отчёта');
+          return NextResponse.json({ url: `/api/hx/report?${signParams({ u: userId, from, to, format, sections: sections.join(',') })}` });
+        }
+        throw new HxInputError('неизвестная ссылка');
       }
 
       default:

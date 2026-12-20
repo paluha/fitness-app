@@ -173,5 +173,15 @@ export const TASK_STATUS_NAMES: Record<HxTaskStatus, string> = {
 
 export const PRIORITY_NAMES: Record<HxPriority, string> = { high: 'Важно', medium: 'Обычно', low: 'Когда-нибудь' };
 
+export type ReportSection = 'summary' | 'bp' | 'entries' | 'meds' | 'fx' | 'labs' | 'roadmap' | 'oura';
+export const REPORT_SECTION_NAMES: Record<ReportSection, string> = {
+  summary: 'Сводка показателей', bp: 'Давление', entries: 'Отметки и показатели', oura: 'Oura',
+  meds: 'Препараты', fx: 'Побочные эффекты', labs: 'Анализы', roadmap: 'План обследований',
+};
+
+export const TASK_CATEGORY_NAMES: Record<string, string> = {
+  cardio: 'Сердце и сосуды', hormonal: 'Гормоны', sleep: 'Сон', sexual: 'Сексуальное здоровье', blood: 'Кровь', general: 'Общее',
+};
+
 /** Ближайшие дни приёма препарата с напоминанием — для Планера и Telegram. */
 export interface MedPlanRow { id: string; name: string; dose: string; remindAt: string; dates: string[]; takenToday: boolean }

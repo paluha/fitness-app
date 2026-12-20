@@ -9,6 +9,10 @@ import { Meds } from './Meds';
 import { Cardio } from './Cardio';
 import { Sleep } from './Sleep';
 import { Sexual } from './Sexual';
+import { Labs } from './Labs';
+import { Roadmap } from './Roadmap';
+import { Analytics } from './Analytics';
+import { Reports } from './Reports';
 import './hx.css';
 
 /**
@@ -20,11 +24,12 @@ type Page = Exclude<HxTab, 'checkin-morning' | 'checkin-evening'>;
 
 const PAGES: [Page, string][] = [
   ['overview', 'Обзор'], ['checkin', 'Отметка'], ['meds', 'Препараты'], ['cardio', 'Сердце'],
-  ['sleep', 'Сон'], ['sexual', 'Сексуальное'],
+  ['sleep', 'Сон'], ['sexual', 'Сексуальное'], ['labs', 'Анализы'], ['roadmap', 'План'], ['analytics', 'Аналитика'],
+  ['reports', 'Отчёты'],
 ];
 const READY = new Set<Page>(PAGES.map(p => p[0]));
 
-export function HxView() {
+export function HxView({ onOpenLabs }: { onOpenLabs?: () => void } = {}) {
   const hx = useHx();
   const [page, setPage] = useState<Page>('overview');
   const [slot, setSlot] = useState<'morning' | 'evening'>('morning');
@@ -82,6 +87,10 @@ export function HxView() {
           {page === 'cardio' && <Cardio data={data} hx={hx} go={go} roadmap={READY.has('roadmap')} />}
           {page === 'sleep' && <Sleep data={data} hx={hx} />}
           {page === 'sexual' && <Sexual data={data} hx={hx} />}
+          {page === 'labs' && <Labs data={data} hx={hx} onOpenLabs={onOpenLabs} />}
+          {page === 'roadmap' && <Roadmap data={data} hx={hx} />}
+          {page === 'analytics' && <Analytics data={data} />}
+          {page === 'reports' && <Reports data={data} hx={hx} />}
         </div>
       )}
       <p className="hx-foot">Раздел не ставит диагнозов и не подсказывает дозы: он показывает твои записи и как они меняются.</p>

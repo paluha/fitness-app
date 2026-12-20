@@ -1,5 +1,5 @@
 import type { HxCategory, HxData } from '@/lib/hx/types';
-import { fmtNum, metricSeries, type Series } from '@/lib/hx/stats';
+import { fmtNum, labDay, metricSeries, type Series } from '@/lib/hx/stats';
 
 /**
  * Все ряды, которые можно смотреть и сравнивать: показатели, данные Oura,
@@ -106,7 +106,7 @@ export function allSeries(data: HxData): HxSeries[] {
 
   const labs = new Map<string, HxSeries>();
   for (const l of data.labs) {
-    const date = l.collectedAt.slice(0, 10);
+    const date = labDay(l.collectedAt);
     for (const mk of l.markers) {
       const v = typeof mk.value === 'number' ? mk.value : Number(String(mk.value ?? '').replace(',', '.'));
       if (!mk.name || !Number.isFinite(v)) continue;

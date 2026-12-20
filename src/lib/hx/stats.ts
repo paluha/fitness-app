@@ -1,4 +1,4 @@
-import type { HxData, HxDose, HxEntry, HxMed, HxMetric, HxSchedule } from './types';
+import type { HxData, HxDose, HxEntry, HxLab, HxLabMarker, HxMed, HxMetric, HxSchedule } from './types';
 
 /**
  * Расчёты раздела «Здоровье».
@@ -216,12 +216,67 @@ export function dueOn(med: HxMed, ymd: string, doses: HxDose[]): boolean {
 export const dosesOn = (medId: string, ymd: string, doses: HxDose[]) => doses.filter(d => d.medId === medId && d.date === ymd);
 
 /** Сколько часов прошло от последнего укола тестостерона до момента. */
-export function hoursSinceInjection(data: Pick<HxData, 'meds' | 'doses'>, at: string): number | null {
+// ── Анализ и укол ────────────────────────────────────────────────────────
+/**
+ * День сдачи анализа. В «Анализах» дата хранится без времени (полночь UTC),
+ * поэтому берём её как есть, без перевода в часовой пояс — иначе в Нью-Йорке
+ * анализ уехал бы на день раньше.
+ */
+export const labDay = (iso: string) => {
+  const d = new Date(iso);
+  return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : String(iso).slice(0, 10);
+};
+
+/** Значение показателя анализа числом; «<5», «отр.» и пустое — не число. */
+export const markerNum = (v: HxLabMarker['value']) => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  const t = String(v ?? '').replace(',', '.').trim();
+  const n = Number(t);
+  return t !== '' && Number.isFinite(n) ? n : null;
+};
+/** Вне референса: отметка лаборатории, а без неё — сравнение с её же границами. */
+export function markerFlag(m: HxLabMarker): 'high' | 'low' | null {
+  if (m.flag === 'high' || m.flag === 'low') return m.flag;
+  const n = markerNum(m.value);
+  if (n === null) return null;
+  if (m.refHigh != null && n > m.refHigh) return 'high';
+  if (m.refLow != null && n < m.refLow) return 'low';
+  return null;
+}
+export function markerFlagText(m: HxLabMarker) {
+  const f = markerFlag(m);
+  return f === 'high' ? 'выше референса' : f === 'low' ? 'ниже референса' : '';
+}
+export const markerRef = (m: HxLabMarker) =>
+  m.refLow != null && m.refHigh != null ? `${fmtNum(m.refLow, 2)}–${fmtNum(m.refHigh, 2)}` : m.refLow != null ? `от ${fmtNum(m.refLow, 2)}` : m.refHigh != null ? `до ${fmtNum(m.refHigh, 2)}` : '';
+
+export interface LabTiming { manual: boolean; hours: number | null; days: number | null; note: string | null }
+
+/**
+ * Когда сдан анализ относительно укола тестостерона.
+ * Указанное вручную важнее журнала. Время сдачи в анализах не хранится,
+ * поэтому по журналу считаем только дни: укол в пн, анализ в чт — 3 дня.
+ */
+export function labTiming(data: Pick<HxData, 'meds' | 'doses'>, lab: Pick<HxLab, 'collectedAt' | 'timingHours' | 'timingNote'>): LabTiming | null {
+  if (lab.timingHours !== null) return { manual: true, hours: lab.timingHours, days: null, note: lab.timingNote };
   const ids = new Set(data.meds.filter(m => m.kind === 'testosterone').map(m => m.id));
-  const t = new Date(at).getTime();
-  const last = data.doses.filter(d => ids.has(d.medId) && !d.skipped && new Date(d.at).getTime() <= t)
-    .map(d => new Date(d.at).getTime()).sort((a, b) => b - a)[0];
-  return last === undefined ? null : (t - last) / 36e5;
+  if (!ids.size) return null;
+  const day = labDay(lab.collectedAt);
+  const last = data.doses.filter(d => ids.has(d.medId) && !d.skipped && d.date <= day).map(d => d.date).sort().pop();
+  if (!last) return null;
+  return { manual: false, hours: null, days: daysBetween(last, day), note: lab.timingNote };
+}
+
+export function labTimingText(data: Pick<HxData, 'meds' | 'doses'>, lab: Pick<HxLab, 'collectedAt' | 'timingHours' | 'timingNote'>): string | null {
+  const t = labTiming(data, lab);
+  if (!t) return null;
+  const note = t.note ? ` — ${t.note}` : '';
+  if (t.manual) {
+    const h = t.hours!;
+    return `через ${h < 72 ? `${fmtNum(h, h < 10 ? 1 : 0)} ч` : `${fmtNum(h / 24, 1)} дн.`} после укола (указано вручную)${note}`;
+  }
+  if (t.days === 0) return `в день укола (по журналу)${note}`;
+  return `через ${t.days} ${plural(t.days!, 'день', 'дня', 'дней')} после укола (по журналу)${note}`;
 }
 
 export function doseText(dose: number | null, unit: string | null) {

@@ -7,6 +7,10 @@ const nextConfig: NextConfig = {
     NEXT_PUBLIC_BUILD_SHA: process.env.VERCEL_GIT_COMMIT_SHA || 'dev',
   },
   serverExternalPackages: [],
+  // Шрифты с кириллицей для PDF-отчёта раздела «Здоровье» читаются с диска
+  outputFileTracingIncludes: {
+    '/api/hx/report': ['./src/lib/hx/fonts/**/*'],
+  },
   experimental: {
     serverActions: {
       bodySizeLimit: '10mb',

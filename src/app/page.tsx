@@ -8178,7 +8178,7 @@ export default function FitnessPage() {
         {/* ЗДОРОВЬЕ — отдельный раздел (таблицы Hx*), видит только сам человек */}
         {view === 'health' && (
           <div className="view-content">
-            <HxView />
+            <HxView onOpenLabs={() => setView('labs')} />
           </div>
         )}
 
