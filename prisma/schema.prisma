@@ -70,6 +70,19 @@ model User {
   // Лабораторные анализы (загруженные результаты)
   labResults    LabResult[]
 
+  // Раздел «Здоровье»: личные данные, тренер их не видит (см. lib/hx/server)
+  hxMetrics     HxMetric[]
+  hxEntries     HxEntry[]
+  hxCheckins    HxCheckin[]
+  hxMeds        HxMed[]
+  hxMedChanges  HxMedChange[]
+  hxDoses       HxDose[]
+  hxSideEffects HxSideEffect[]
+  hxLabFiles    HxLabFile[]
+  hxTasks       HxTask[]
+  hxReviews     HxReview[]
+  hxSettings    HxSettings?
+
   // Счётчики обращений к платным ИИ-роутам
   aiUsage       AiUsage[]
 
@@ -206,6 +219,11 @@ model LabResult {
   markers     Json     // массив показателей (см. выше)
   fileUrl     String?  // ссылка/ключ на исходный PDF/фото (если хранится)
   notes       String?  @db.Text
+  // Через сколько часов после укола тестостерона сдан анализ. Пусто —
+  // считается само по журналу уколов; заполнено — человек поправил руками.
+  timingHours Float?
+  timingNote  String?
+  files       HxLabFile[]
   createdAt   DateTime @default(now())
 
   @@index([userId, collectedAt])
@@ -416,4 +434,229 @@ model LoginAttempt {
 
   @@unique([email, windowKind, windowStart])
   @@index([windowStart])
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Раздел «Здоровье» (Hx). Всё личное: читается только владельцем через
+// /api/hx/*, тренерские роуты эти таблицы не трогают.
+//
+// Отсутствующее значение — это отсутствие строки (или null), а не ноль:
+// средние и графики считают только то, что реально записано.
+// ─────────────────────────────────────────────────────────────────────────
+
+// Показатель, который человек ведёт: встроенный (либидо, давление, CPAP)
+// или свой. Встроенные создаются описанием без значений — данных не
+// выдумываем.
+model HxMetric {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  key       String   // стабильный ключ: 'libido', 'bp', 'c_1a2b' у своих
+  name      String
+  unit      String?
+  kind      String   // 'scale' | 'number' | 'yesno' | 'choice' | 'bp'
+  category  String   // 'wellbeing' | 'sexual' | 'cardio' | 'sleep' | 'nicotine' | 'hormonal' | 'body' | 'other'
+  min       Float?   // для шкалы и проверки ввода
+  max       Float?
+  step      Float?
+  options   Json?    // подписи вариантов: ['нет', 'слабая', 'полная']
+  slot      String?  // в какой отметке спрашивать: 'morning' | 'evening' | null
+  higherIsBetter Boolean?
+  sortOrder Int      @default(0)
+  archived  Boolean  @default(false)
+  builtIn   Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  entries   HxEntry[]
+
+  @@unique([userId, key])
+  @@index([userId])
+}
+
+// Одно значение показателя. Давление — value = верхнее, value2 = нижнее,
+// value3 = пульс.
+model HxEntry {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  metricId  String
+  metric    HxMetric @relation(fields: [metricId], references: [id], onDelete: Cascade)
+  date      String   // YYYY-MM-DD по времени человека
+  at        DateTime
+  slot      String?  // 'morning' | 'evening' — если записано в отметке
+  value     Float?
+  value2    Float?
+  value3    Float?
+  text      String?
+  source    String   @default("manual") // 'manual' | 'import'
+  note      String?  @db.Text
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, date])
+  @@index([userId, metricId, at])
+}
+
+// Отметка утра или вечера: что она пройдена, даже если часть полей пустая.
+model HxCheckin {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  date        String
+  slot        String   // 'morning' | 'evening'
+  completedAt DateTime @default(now())
+  note        String?  @db.Text
+
+  @@unique([userId, date, slot])
+}
+
+// Препарат. Доза и схема — текущие; история их изменений в HxMedChange.
+model HxMed {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  kind      String    @default("custom") // 'testosterone' | 'hcg' | 'tadalafil' | 'b12' | 'custom'
+  form      String?   // укол, таблетка…
+  route     String?   // в/м, п/к, внутрь
+  dose      Float?
+  unit      String?   // мг, ЕД, мкг, мл
+  schedule  Json      // { type: 'daily' } | { type: 'weekly', days: [1..7] } | { type: 'interval', everyDays } | { type: 'asNeeded' }
+  remindAt  String?   // HH:MM
+  startedAt String?   // YYYY-MM-DD
+  endedAt   String?
+  note      String?   @db.Text
+  archived  Boolean   @default(false)
+  sortOrder Int       @default(0)
+  legacyId  String?   // id курса из старого раздела — чтобы перенос не задвоил
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  changes     HxMedChange[]
+  doses       HxDose[]
+  sideEffects HxSideEffect[]
+
+  @@index([userId])
+}
+
+// Смена дозы или схемы: на графиках аналитики это вертикальная отметка.
+model HxMedChange {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  medId     String
+  med       HxMed    @relation(fields: [medId], references: [id], onDelete: Cascade)
+  date      String   // с какого дня действует
+  dose      Float?
+  unit      String?
+  schedule  Json
+  note      String?
+  createdAt DateTime @default(now())
+
+  @@index([userId, date])
+  @@index([medId])
+}
+
+// Факт приёма: когда на самом деле, сколько, куда (место укола).
+model HxDose {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  medId     String
+  med       HxMed    @relation(fields: [medId], references: [id], onDelete: Cascade)
+  at        DateTime
+  date      String
+  dose      Float?
+  unit      String?
+  site      String?
+  skipped   Boolean  @default(false)
+  note      String?
+  legacyId  String?
+  createdAt DateTime @default(now())
+
+  @@index([userId, at])
+  @@index([medId, at])
+}
+
+model HxSideEffect {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  medId     String?
+  med       HxMed?   @relation(fields: [medId], references: [id], onDelete: SetNull)
+  at        DateTime
+  date      String
+  effect    String
+  severity  Int?     // 1 лёгкий · 2 умеренный · 3 сильный
+  note      String?
+  createdAt DateTime @default(now())
+
+  @@index([userId, at])
+}
+
+// PDF или фото бланка анализа. Хранится в базе, как гифки упражнений:
+// отдельной таблицей, чтобы не раздувать списки.
+model HxLabFile {
+  id          String     @id @default(cuid())
+  userId      String
+  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  labResultId String?
+  labResult   LabResult? @relation(fields: [labResultId], references: [id], onDelete: SetNull)
+  name        String
+  mimeType    String
+  size        Int
+  data        Bytes
+  createdAt   DateTime   @default(now())
+
+  @@index([userId])
+  @@index([labResultId])
+}
+
+// Пункт плана обследований: анализ, обследование, визит к врачу.
+model HxTask {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title         String
+  category      String    // 'cardio' | 'hormonal' | 'sleep' | 'sexual' | 'blood' | 'general' | свой текст
+  priority      String    @default("medium") // 'high' | 'medium' | 'low'
+  status        String    @default("todo")   // 'todo' | 'scheduled' | 'done' | 'skipped'
+  dueDate       String?   // YYYY-MM-DD — срок
+  appointmentAt DateTime? // запись к врачу
+  doctor        String?
+  place         String?
+  result        String?   @db.Text
+  followUp      String?   @db.Text
+  completedAt   DateTime?
+  sortOrder     Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([userId, status])
+}
+
+// Обзор на 30/60/90 день плана: что сделано и что дальше — словами.
+model HxReview {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  day       Int      // 30 | 60 | 90
+  notes     String   @db.Text
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, day])
+}
+
+model HxSettings {
+  id           String    @id @default(cuid())
+  userId       String    @unique
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  roadmapStart String?   // YYYY-MM-DD — от него считаются 30/60/90 дней
+  presetsAt    DateTime? // встроенные показатели заведены
+  migratedAt   DateTime? // старый раздел «Здоровье» перенесён
+  prefs        Json?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 }

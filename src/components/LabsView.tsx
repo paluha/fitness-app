@@ -9,6 +9,8 @@ import { latestByMarker, historyFor, groupOf, dayKey as dayOf } from './labMatch
 import type { RawReport } from './labMatching';
 import { HealthMap } from './HealthMap';
 import { TxDialog } from './TxDialog';
+import type { HxData } from '@/lib/hx/types';
+import { doseText } from '@/lib/hx/stats';
 import { OrganismView, BodySvg, SYSTEMS, systemOf, markersWord, type SystemKey } from './LabsOrganism';
 
 type Marker = {
@@ -84,7 +86,7 @@ export function LabsView({ onDiscuss }: {
   const [scope, setScope] = useState<'report' | 'latest'>('report');
   /**
    * Данные для карты связей: препараты и самонаблюдение лежат не в
-   * анализах, а в FitnessData. Грузим их только когда карту открыли.
+   * анализах, а в разделе «Здоровье». Грузим их только когда карту открыли.
    */
   const [mapOpen, setMapOpen] = useState(false);
   const [mapData, setMapData] = useState<{
@@ -122,13 +124,24 @@ export function LabsView({ onDiscuss }: {
 
   useEffect(() => {
     if (!mapOpen || mapData) return;
-    fetch('/api/fitness')
-      .then(r => r.ok ? r.json() : null)
-      .then(d => d && setMapData({
-        courses: Array.isArray(d.medCourses) ? d.medCourses : [],
-        fields: Array.isArray(d.checkinFields) ? d.checkinFields : [],
-        entries: Array.isArray(d.checkinEntries) ? d.checkinEntries : [],
-      }))
+    fetch('/api/hx', { cache: 'no-store' })
+      .then(r => r.ok ? r.json() as Promise<HxData> : null)
+      .then(d => {
+        if (!d) return setMapData({ courses: [], fields: [], entries: [] });
+        // Значения за день — среднее записей дня; дни без записей не появляются
+        const byDay = new Map<string, Record<string, number[]>>();
+        for (const e of d.entries) {
+          if (e.value === null) continue;
+          const day = byDay.get(e.date) ?? {};
+          (day[e.metricId] ??= []).push(e.value);
+          byDay.set(e.date, day);
+        }
+        setMapData({
+          courses: d.meds.map(m => ({ id: m.id, name: m.name, dose: doseText(m.dose, m.unit) || undefined, endedAt: m.archived ? (m.endedAt ?? 'завершён') : undefined })),
+          fields: d.metrics.filter(m => m.kind !== 'bp').map(m => ({ id: m.id, name: m.name, kind: m.kind, archived: m.archived })),
+          entries: [...byDay].map(([date, vals]) => ({ date, values: Object.fromEntries(Object.entries(vals).map(([k, list]) => [k, list.reduce((a, b) => a + b, 0) / list.length])) })),
+        });
+      })
       .catch(() => setMapData({ courses: [], fields: [], entries: [] }));
   }, [mapOpen, mapData]);
 

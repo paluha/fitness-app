@@ -8,6 +8,7 @@ import { getMergedDayLogs } from '@/lib/fitness-merge';
 import { buildTrainingRhythm } from '@/lib/training-rhythm';
 import { rateLimit, rateLimitResponse } from '@/lib/rate-limit';
 import { AI_BILLING_TEXT, isBillingError } from '@/lib/ai-errors';
+import { hxAiContext } from '@/lib/hx/brief';
 
 // AI-чат с фитнес-ассистентом, который "цепляет" данные пользователя.
 // Паттерн как у /api/food/recommend: стабильный system-промпт кэшируется,
@@ -711,6 +712,9 @@ export async function POST(request: Request) {
   } catch {
     todayIso = new Date().toISOString().slice(0, 10);
   }
+  // Раздел «Здоровье» (таблицы Hx*): отметки, давление, сон, препараты.
+  // Не вышло прочитать — остаётся старый JSON, ответ не ломается.
+  const hxBrief = await hxAiContext(userId, tz).catch((e) => { console.error('[chat] hx context', e); return null; });
   // «О себе» + текущий вес из последнего замера — без этого модель не знает
   // возраст/рост/пол и не может считать нормы.
   const age = user?.birthYear ? Math.max(0, new Date().getFullYear() - user.birthYear) : null;
@@ -795,11 +799,11 @@ ${compactJson(fitness?.progressHistory, 1500)}
 📏 ЗАМЕРЫ ТЕЛА (вес, талия и т.д.):
 ${compactJson(fitness?.bodyMeasurements, 1500)}
 
-📝 САМОНАБЛЮДЕНИЕ (пользователь сам выбрал, что отслеживать):
-${buildCheckins(fitness?.checkinFields, fitness?.checkinEntries)}
+📝 САМОНАБЛЮДЕНИЕ И ПОКАЗАТЕЛИ ЗДОРОВЬЯ (утренние и вечерние отметки, давление, сон — пользователь сам выбрал, что отслеживать):
+${hxBrief?.observe ?? buildCheckins(fitness?.checkinFields, fitness?.checkinEntries)}
 
 💊 ПРЕПАРАТЫ И ДОБАВКИ (что колет и что принимает):
-${buildMeds(fitness?.medCourses, fitness?.medLogs)}
+${hxBrief?.meds ?? buildMeds(fitness?.medCourses, fitness?.medLogs)}
 
 ✅ ПРИВЫЧКИ:
 ${compactJson(fitness?.habits, 800)}

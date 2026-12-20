@@ -4,7 +4,7 @@ import React, { useState, useMemo } from 'react';
 import { Plus, ChevronLeft, ChevronRight, CalendarDays, Sparkles, Pill, Trash2, ArrowLeft } from 'lucide-react';
 import PlannerChat from './PlannerChat';
 import { TxDialog } from '@/components/TxDialog';
-import type { MedCourse } from '@/lib/health-types';
+import type { MedPlanRow } from '@/lib/hx/types';
 
 // ── Types ──
 export interface PlannerEvent {
@@ -102,8 +102,8 @@ interface PlannerViewProps {
   lang: 'ru' | 'en';
   /** Часовой пояс пользователя — ИИ считает по нему «завтра» и «в среду». */
   timezone: string;
-  /** Курсы препаратов: их напоминания попадают в «Ближайшее». */
-  medCourses?: MedCourse[];
+  /** Дни приёма препаратов с напоминанием (раздел «Здоровье»): попадают в «Ближайшее». */
+  medPlan?: MedPlanRow[];
 }
 
 /**
@@ -112,7 +112,7 @@ interface PlannerViewProps {
  * «Ближайшее» — следующие дела и приёмы по расписанию. ИИ-планировщик
  * открывается кнопкой со звёздочкой рядом с «+».
  */
-export default function PlannerView({ events, onEventsChange, todayStr, lang, timezone, medCourses = [] }: PlannerViewProps) {
+export default function PlannerView({ events, onEventsChange, todayStr, lang, timezone, medPlan = [] }: PlannerViewProps) {
   const [viewMonth, setViewMonth] = useState(() => {
     if (!todayStr) return new Date();
     const [y, m] = todayStr.split('-').map(Number);
@@ -202,20 +202,14 @@ export default function PlannerView({ events, onEventsChange, todayStr, lang, ti
     }
     const now = new Date();
     const nowHm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    for (const c of medCourses) {
-      if (c.endedAt || !c.remindAt) continue;
-      for (let i = 0; i < 8; i++) {
-        const d = parseDay(todayStr);
-        d.setDate(d.getDate() + i);
-        const iso = (d.getDay() + 6) % 7 + 1; // 1 — пн … 7 — вс
-        if (c.days?.length && !c.days.includes(iso)) continue;
-        if (i === 0 && c.remindAt <= nowHm) continue;
-        rows.push({ key: 'med' + c.id, date: formatDate(d), time: c.remindAt, title: c.name, meta: isRu ? 'по расписанию' : 'scheduled', kind: 'med' });
-        break;
-      }
+    for (const c of medPlan) {
+      // Сегодня — только если время ещё не прошло и приём не отмечен
+      const date = c.dates.find(d => d > todayStr || (d === todayStr && !c.takenToday && c.remindAt > nowHm));
+      if (!date) continue;
+      rows.push({ key: 'med' + c.id, date, time: c.remindAt, title: c.name, meta: isRu ? 'по схеме' : 'scheduled', kind: 'med' });
     }
     return rows.sort((a, b) => a.date.localeCompare(b.date) || (a.time || '99').localeCompare(b.time || '99')).slice(0, 4);
-  }, [calendarEvents, medCourses, todayStr, isRu]);
+  }, [calendarEvents, medPlan, todayStr, isRu]);
 
   const selectDay = (d: string) => {
     setSelectedDay(d);

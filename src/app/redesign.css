@@ -228,6 +228,8 @@
 .tx .weight-spark circle { fill: var(--accent); stroke: var(--paper); stroke-width: 2; }
 .tx .weight-spark small { display: block; font-size: 10px; color: var(--muted); margin-top: 6px; }
 .tx .health-action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+/* Одна плитка (экран «Тело») — на всю ширину */
+.tx .health-action-grid:has(> button:only-child) { grid-template-columns: 1fr; }
 .tx .health-action-grid button { padding: 13px; text-align: left; border: 1px solid var(--line); border-radius: 11px; background: var(--paper); display: grid; grid-template-columns: 28px 1fr; gap: 4px 7px; justify-content: stretch; align-items: center; min-height: 70px; }
 .tx .health-action-grid button > span { grid-row: span 2; color: #b29c7c; display: flex; }
 .tx .health-action-grid button > span svg { width: 20px; height: 20px; }

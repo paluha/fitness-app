@@ -84,9 +84,15 @@ type Removed =
   | { type: 'medlog'; item: MedLog };
 
 export function HealthView({
-  today, measurements, vitals, checkinFields, checkinEntries, medCourses, medLogs,
+  bodyOnly = false, today, measurements, vitals, checkinFields, checkinEntries, medCourses, medLogs,
   onSaveMeasurement, onDeleteMeasurement, onEditMeasurement, onSaveVitals, onSaveCheckins, onSaveMeds,
 }: {
+  /**
+   * Только вес и объёмы. Давление, самочувствие и препараты переехали в
+   * раздел «Здоровье» (src/components/hx) — здесь их больше не показываем,
+   * чтобы не было двух мест для одной записи. Старые данные не удалены.
+   */
+  bodyOnly?: boolean;
   /** Сегодня в часовом поясе пользователя, YYYY-MM-DD. */
   today: string;
   measurements: BodyMeasurement[];
@@ -228,7 +234,9 @@ export function HealthView({
   }, [measurements, vitals, checkinEntries, checkinFields, medLogs, medCourses, fieldById, courseById,
     onDeleteMeasurement, onEditMeasurement, onSaveVitals, onSaveCheckins, onSaveMeds]);
 
-  const visible = filter === 'all' ? journal : journal.filter(i => i.kind === filter);
+  const kinds = (Object.keys(KIND_NAMES) as Kind[]).filter(k => !bodyOnly || k === 'weight' || k === 'body');
+  const shownJournal = bodyOnly ? journal.filter(i => i.kind === 'weight' || i.kind === 'body') : journal;
+  const visible = filter === 'all' ? shownJournal : shownJournal.filter(i => i.kind === filter);
   const pages = Math.max(1, Math.ceil(visible.length / PAGE));
   const pageNow = Math.min(page, pages - 1);
 
@@ -379,7 +387,7 @@ export function HealthView({
   };
 
   // ---------- Разметка ----------
-  const tiles: [Kind, ReactNode, string, string][] = [
+  const allTiles: [Kind, ReactNode, string, string][] = [
     ['body', <MoveHorizontal key="i" />, 'Объёмы', 'Талия, грудь, бёдра…'],
     ['vitals', <Heart key="i" />, 'Давление / пульс', 'Одна короткая запись'],
     ['metric', <Plus key="i" />, 'Показатель', 'Температура, глюкоза, SpO₂…'],
@@ -387,6 +395,7 @@ export function HealthView({
     ['sleep', <Moon key="i" />, 'Сон', 'Часы и качество'],
     ['symptom', <Waves key="i" />, 'Симптом', 'Что, где и когда'],
   ];
+  const tiles = bodyOnly ? allTiles.filter(([k]) => k === 'body') : allTiles;
 
   const spark = (() => {
     const pts = weights.slice(-12);
@@ -402,13 +411,13 @@ export function HealthView({
     <div className="tx health-view">
       <div className="page-title">
         <div>
-          <h1>Здоровье</h1>
-          <p>Тело, самочувствие и то, что принимаешь.</p>
+          <h1>{bodyOnly ? 'Тело' : 'Здоровье'}</h1>
+          <p>{bodyOnly ? 'Вес и объёмы. Давление, самочувствие и препараты — в разделе «Здоровье» в нижнем меню.' : 'Тело, самочувствие и то, что принимаешь.'}</p>
         </div>
       </div>
 
       <div className="health-tabs" role="tablist">
-        {([['overview', 'Обзор'], ['meds', 'Что принимаю'], ['journal', 'Журнал']] as [Tab, string][]).map(([k, label]) => (
+        {((bodyOnly ? [['overview', 'Обзор'], ['journal', 'Журнал']] : [['overview', 'Обзор'], ['meds', 'Что принимаю'], ['journal', 'Журнал']]) as [Tab, string][]).map(([k, label]) => (
           <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'active' : undefined}
             onClick={() => setTab(k)}>{label}</button>
         ))}
@@ -444,17 +453,17 @@ export function HealthView({
             ))}
           </div>
 
-          <button type="button" className="health-meds-link" onClick={() => setTab('meds')}>
+          {!bodyOnly && <button type="button" className="health-meds-link" onClick={() => setTab('meds')}>
             <span>
               <b>Препараты, добавки, инъекции</b>
               <small>{activeCourses.length} в текущем списке · журнал приёма</small>
             </span>
             <ArrowRight aria-hidden="true" />
-          </button>
+          </button>}
         </>
       )}
 
-      {tab === 'meds' && (
+      {tab === 'meds' && !bodyOnly && (
         <section className="card health-meds">
           <div className="section-title">
             <h2>Что принимаю</h2>
@@ -508,14 +517,14 @@ export function HealthView({
       {tab === 'journal' && (
         <section className="card ux-measure-log">
           <div className="section-title">
-            <h2>Журнал здоровья</h2>
+            <h2>{bodyOnly ? 'Журнал замеров' : 'Журнал здоровья'}</h2>
             <span className="count">{visible.length}</span>
           </div>
           <label className="health-filter">
             <span>Показать</span>
             <select value={filter} onChange={e => { setFilter(e.target.value as 'all' | Kind); setPage(0); }} aria-label="Тип записи">
               <option value="all">Все записи</option>
-              {(Object.keys(KIND_NAMES) as Kind[]).map(k => <option key={k} value={k}>{KIND_NAMES[k]}</option>)}
+              {kinds.map(k => <option key={k} value={k}>{KIND_NAMES[k]}</option>)}
             </select>
           </label>
           {removed && (

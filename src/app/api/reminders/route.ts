@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { Prisma } from '@prisma/client';
+import { medPlan } from '@/lib/hx/brief';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN_PLANNER;
 const CHAT_ID = process.env.TELEGRAM_PLANNER_CHAT_ID;
@@ -79,13 +80,13 @@ export async function GET(request: Request) {
     // Get Pavel's data
     const user = await prisma.user.findFirst({
       where: { email: 'paveloshmanski@gmail.com' },
-      select: { id: true }
+      select: { id: true, timezone: true }
     });
     if (!user) return NextResponse.json({ ok: true, sent: 0 });
 
     const fitnessData = await prisma.fitnessData.findUnique({
       where: { userId: user.id },
-      select: { plannerEvents: true, medCourses: true, medLogs: true }
+      select: { plannerEvents: true }
     });
 
     const events = (fitnessData?.plannerEvents as unknown as PlannerEvent[]) || [];
@@ -93,39 +94,27 @@ export async function GET(request: Request) {
     let updated = false;
 
     /**
-     * Напоминания о препаратах.
+     * Напоминания о препаратах — из раздела «Здоровье» (таблицы HxMed/HxDose).
      *
      * Отдельного флага «отправлено» не держим: признак — есть ли сегодня
-     * отметка приёма. Если человек уже отметил, напоминание не нужно; если
-     * нет — шлём один раз в минуту срабатывания (окно 2 минуты, как у
-     * событий планера, потому что cron ходит раз в минуту).
+     * отметка приёма (или пропуска). Если человек уже отметил, напоминание
+     * не нужно; если нет — шлём один раз в минуту срабатывания (окно 2 минуты,
+     * как у событий планера, потому что cron ходит раз в минуту). День приёма
+     * считается по схеме: каждый день, дни недели или «раз в N дней».
      */
-    type MedCourse = {
-      id: string; name: string; dose?: string; form?: string;
-      days?: number[]; remindAt?: string; endedAt?: string;
-    };
-    type MedLog = { courseId: string; at: string };
-    const courses = (fitnessData?.medCourses as unknown as MedCourse[]) || [];
-    const medLogs = (fitnessData?.medLogs as unknown as MedLog[]) || [];
-    // 1 — понедельник … 7 — воскресенье (как в интерфейсе).
-    const isoDow = ((new Date(`${nowStr}T12:00:00`).getDay()) + 6) % 7 + 1;
-
-    for (const c of courses) {
-      if (c.endedAt || !c.remindAt) continue;
-      // Пустой список дней — каждый день.
-      if (c.days?.length && !c.days.includes(isoDow)) continue;
-      const [rh, rm] = c.remindAt.split(':').map(Number);
-      if (!Number.isFinite(rh) || !Number.isFinite(rm)) continue;
-      const triggerMinutes = rh * 60 + rm;
-      if (nowMinutes < triggerMinutes || nowMinutes >= triggerMinutes + 2) continue;
-      // Уже отмечен сегодня — напоминать не о чем.
-      const takenToday = medLogs.some(l =>
-        l.courseId === c.id
-        && new Date(l.at).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }) === nowStr);
-      if (takenToday) continue;
-      const what = [c.dose, c.form].filter(Boolean).join(' · ');
-      await sendTelegram(`💊 *${c.name}*${what ? `\n${what}` : ''}\n\nОтметь приём в приложении.`);
-      sent++;
+    try {
+      const plan = await medPlan(user.id, user.timezone || 'America/New_York', 1);
+      for (const m of plan) {
+        if (!m.dates.includes(nowStr) || m.takenToday) continue;
+        const [rh, rm] = m.remindAt.split(':').map(Number);
+        if (!Number.isFinite(rh) || !Number.isFinite(rm)) continue;
+        const triggerMinutes = rh * 60 + rm;
+        if (nowMinutes < triggerMinutes || nowMinutes >= triggerMinutes + 2) continue;
+        await sendTelegram(`💊 *${m.name}*${m.dose ? `\n${m.dose}` : ''}\n\nОтметь приём в приложении: Здоровье → Препараты.`);
+        sent++;
+      }
+    } catch (e) {
+      console.error('[reminders] meds', e);
     }
 
     for (const event of events) {

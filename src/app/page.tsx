@@ -10,8 +10,9 @@ import {
   BarChart3, Scale,
   Camera, ScanLine, Video, ExternalLink, Sparkles, CalendarDays,
   Home, Trophy, FlaskConical, Hourglass, Brain, Loader2, Image as ImageIcon, BookOpen, Clock, AlertTriangle, Flame, ChevronsDown,
-  Repeat, ChartNoAxesColumnDecreasing,
+  Repeat, ChartNoAxesColumnDecreasing, HeartPulse,
 } from 'lucide-react';
+import dynamic from 'next/dynamic';
 
 // Значки техник — одни и те же везде, где техника встречается.
 // Суперсет делается кругами (A1 → A2 → снова), дропсет — ступенями
@@ -26,6 +27,9 @@ import { AssistantChat, type WorkoutEdit } from '@/components/AssistantChat';
 import { LabsView } from '@/components/LabsView';
 import { ProfileView } from '@/components/ProfileView';
 import { HealthView } from '@/components/HealthView';
+import type { MedPlanRow } from '@/lib/hx/types';
+// Раздел «Здоровье» грузится отдельным куском — только когда его открывают.
+const HxView = dynamic(() => import('@/components/hx/HxView').then(m => m.HxView), { ssr: false });
 import { TxDialog } from '@/components/TxDialog';
 import { MAX_ANIMATION_BYTES, compressExerciseImage, isAnimatedFile, isLibraryImage, isMediaLink, uploadExerciseAnimation } from '@/lib/exercise-image';
 import {
@@ -3818,14 +3822,14 @@ function mergeServerDayLogs(
 }
 
 export default function FitnessPage() {
-  const [view, setView] = useState<'workout' | 'nutrition' | 'analytics' | 'gains' | 'profile' | 'planner' | 'chat' | 'labs'>('workout');
+  const [view, setView] = useState<'workout' | 'nutrition' | 'analytics' | 'gains' | 'profile' | 'planner' | 'chat' | 'labs' | 'health'>('workout');
   const [selectedDate, setSelectedDate] = useState(() => new Date());
   const [todayStr, setTodayStr] = useState(''); // Initialize on client to avoid hydration mismatch
 
   // Load saved view from localStorage on client
   useEffect(() => {
     const saved = localStorage.getItem('fitness_view');
-    if (saved === 'workout' || saved === 'nutrition' || saved === 'analytics' || saved === 'gains' || saved === 'profile' || saved === 'planner') {
+    if (saved === 'workout' || saved === 'nutrition' || saved === 'analytics' || saved === 'gains' || saved === 'profile' || saved === 'planner' || saved === 'health') {
       setView(saved);
     }
   }, []);
@@ -4003,6 +4007,17 @@ export default function FitnessPage() {
   // Курсы препаратов и отметки приёма
   const [medCourses, setMedCourses] = useState<MedCourse[]>([]);
   const [medLogs, setMedLogs] = useState<MedLog[]>([]);
+  /** Ближайшие приёмы по схеме из раздела «Здоровье» — для «Ближайшего» в Планере. */
+  const [medPlan, setMedPlan] = useState<MedPlanRow[]>([]);
+  useEffect(() => {
+    if (view !== 'planner') return;
+    let alive = true;
+    fetch('/api/hx/med-plan', { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (alive && Array.isArray(d?.plan)) setMedPlan(d.plan); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [view]);
 
     // Рецепты: свои и распарсенные ИИ с фото
   const [recipes, setRecipes] = useState<Recipe[]>([]);
@@ -7043,7 +7058,7 @@ export default function FitnessPage() {
                       onClick={() => { setView('profile'); localStorage.setItem('fitness_view', 'profile'); setShowProfileDropdown(false); }}
                       aria-label={userSettings.language === 'ru' ? 'Профиль' : 'Profile'}
                       className="btn-press tx-profile"
-                      style={(view === 'profile' || view === 'gains' || view === 'analytics') ? { borderColor: 'var(--text-primary)' } : undefined}
+                      style={(view === 'profile' || view === 'gains' || view === 'analytics' || view === 'planner') ? { borderColor: 'var(--text-primary)' } : undefined}
                     >
                       {(userSettings.name || 'A')[0].toUpperCase()}
                       <i />
@@ -8080,13 +8095,16 @@ export default function FitnessPage() {
         {/* Под-навигация раздела «Я»: Профиль · Здоровье · Статистика.
             Стоит над всеми тремя экранами (раньше на «Здоровье» и
             «Статистике» оказывалась внизу — блок шёл после них). */}
-        {(view === 'profile' || view === 'gains' || view === 'analytics') && (
+        {(view === 'profile' || view === 'gains' || view === 'analytics' || view === 'planner') && (
           <div className="tx">
             <div className="segmented" role="tablist">
               {([
                 { key: 'profile', ru: 'Профиль', en: 'Profile' },
-                { key: 'gains', ru: 'Здоровье', en: 'Health' },
+                // Здоровье теперь своей вкладкой внизу; здесь остались вес и объёмы
+                { key: 'gains', ru: 'Тело', en: 'Body' },
                 { key: 'analytics', ru: 'Статистика', en: 'Stats' },
+                // Планер уступил место «Здоровью» в нижнем меню и живёт здесь
+                { key: 'planner', ru: 'Планер', en: 'Plan' },
               ] as { key: typeof view; ru: string; en: string }[]).map((sub) => (
                 <button
                   key={sub.key}
@@ -8125,6 +8143,7 @@ export default function FitnessPage() {
         {view === 'gains' && (
           <div className="view-content">
             <HealthView
+              bodyOnly
               today={todayStr}
               measurements={bodyMeasurements}
               vitals={vitals}
@@ -8151,8 +8170,15 @@ export default function FitnessPage() {
               todayStr={todayStr}
               lang={userSettings.language === 'ru' ? 'ru' : 'en'}
               timezone={userSettings.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone}
-              medCourses={medCourses}
+              medPlan={medPlan}
             />
+          </div>
+        )}
+
+        {/* ЗДОРОВЬЕ — отдельный раздел (таблицы Hx*), видит только сам человек */}
+        {view === 'health' && (
+          <div className="view-content">
+            <HxView />
           </div>
         )}
 
@@ -10428,7 +10454,7 @@ export default function FitnessPage() {
         <div className="tx-tabcap">
         {([
           { key: 'workout' as typeof view,   icon: <Home size={21} />,          label: userSettings.language === 'ru' ? 'Главная' : 'Home' },
-          { key: 'planner' as typeof view,   icon: <CalendarDays size={21} />,  label: userSettings.language === 'ru' ? 'Планер' : 'Plan' },
+          { key: 'health' as typeof view,    icon: <HeartPulse size={21} />,    label: userSettings.language === 'ru' ? 'Здоровье' : 'Health' },
           { key: 'chat' as typeof view,      icon: <Brain size={21} />,         label: userSettings.language === 'ru' ? 'ИИ' : 'AI' },
           { key: 'labs' as typeof view,      icon: <FlaskConical size={21} />,  label: userSettings.language === 'ru' ? 'Анализы' : 'Labs' },
         ] as { key: typeof view; icon: React.ReactNode; label: string }[]).map((tab) => {
