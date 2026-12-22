@@ -838,6 +838,27 @@ button:disabled {
   .tx-rest.is-done .rest-time { font-size: 14px; }
 }
 
+/* Отдых цифрами вверху экрана — виден при любой прокрутке (RestFloat).
+   Цвета те же, что у полосы отдыха: идёт — оранжевый, пауза — бежевый.
+   Стоит на уровне шапки; приветствие на это время прячется. */
+.tx-restfloat {
+  position: fixed; z-index: 80; left: 50%; transform: translateX(-50%);
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  min-width: 96px; height: 46px; padding: 0 18px; margin: 0;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid #f1d5c6; border-radius: 23px;
+  background: #fff1e9f0; color: #b65334;
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  box-shadow: 0 6px 20px #3f2e2824;
+  font: inherit; font-size: 26px; line-height: 1; font-weight: 650; letter-spacing: -0.8px;
+  font-variant-numeric: tabular-nums; cursor: pointer;
+  animation: restFloatIn .18s ease-out;
+}
+.tx-restfloat.is-paused { background: #f6f3eef0; color: #817466; border-color: #e5ded4; }
+@keyframes restFloatIn { from { opacity: 0; transform: translate(-50%, -6px); } }
+@media (prefers-reduced-motion: reduce) { .tx-restfloat { animation: none; } }
+.tx-resting .tx-welcome { visibility: hidden; }
+
 /* Настройка отдыха */
 .tx-restset { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 10px; padding: 0 0 10px; border-bottom: 1px solid #eee8df; }
 .tx-restset > span { font-size: 10px; color: var(--text-muted); }

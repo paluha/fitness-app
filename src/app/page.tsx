@@ -49,6 +49,7 @@ import { DEFAULT_WORKOUTS, isSuspectName } from '@/lib/default-workouts';
 import { activityShort, customActivityNames, dayActivities, type DayActivity } from '@/lib/day-activities';
 import { frequentMeals } from '@/lib/quick-meals';
 import { nextRestAlarmId, scheduleRestAlarm, clearRestAlarm } from '@/lib/rest-alarm';
+import { RestFloat, publishRest, clearRest } from '@/components/RestFloat';
 import { DayActivities } from '@/components/DayActivities';
 import { type HoldTarget, bestDoneSet, holdSeconds, holdTarget, holdTargetText, isTimedExercise, planHasWeight, setHasData, setResultText } from '@/lib/timed-sets';
 
@@ -420,6 +421,16 @@ function RestTimer({ restTime, startSignal, stopSignal, onSecondsChange, idleLab
     setIsFinished(false);
   };
 
+  // Остаток — в капсулу вверху экрана (RestFloat): карточка с таймером
+  // уезжает при прокрутке, а цифры должны быть видны всегда.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const isPaused = !isRunning && !isFinished && timeLeft < totalSeconds;
+  useEffect(() => {
+    if (isRunning || isPaused) publishRest(alarmId, { left: timeLeft, running: isRunning, el: rootRef.current });
+    else clearRest(alarmId);
+  }, [alarmId, isRunning, isPaused, timeLeft]);
+  useEffect(() => () => clearRest(alarmId), [alarmId]);
+
   const progress = ((totalSeconds - timeLeft) / totalSeconds) * 100;
 
   if (hideIdle && !isRunning && !isFinished && timeLeft >= totalSeconds) return null;
@@ -427,7 +438,7 @@ function RestTimer({ restTime, startSignal, stopSignal, onSecondsChange, idleLab
   // Вид по макету: одна бежевая полоса вместо синей кнопки Play.
   // Идёт отдых — оранжевая с обратным отсчётом, закончился — зелёная.
   return (
-    <div className={['exercise-rest', 'tx-rest', isRunning ? 'is-running' : '', isFinished ? 'is-done' : ''].filter(Boolean).join(' ')}>
+    <div ref={rootRef} className={['exercise-rest', 'tx-rest', isRunning ? 'is-running' : '', isFinished ? 'is-done' : ''].filter(Boolean).join(' ')}>
       {/* Время — отдельной крупной строкой: таймер смотрят с пола, когда
           телефон лежит рядом, и 11px там не прочитать. */}
       <span className="rest-state" role="status">
@@ -7066,6 +7077,10 @@ export default function FitnessPage() {
         </div>
       </header>
       )}
+
+      {/* Цифры отдыха поверх экрана. Вне .view-content: её дети въезжают
+          анимацией со сдвигом, и fixed внутри них ездил бы вместе с ними. */}
+      {view === 'workout' && <RestFloat />}
 
       {/* Navigation tabs */}
       {/* Верхняя навигация убрана — всё переехало в нижний таб-бар (как в Superpower) */}
