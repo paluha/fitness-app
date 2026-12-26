@@ -83,6 +83,11 @@ model User {
   hxReviews     HxReview[]
   hxSettings    HxSettings?
 
+  // To-Do на главной: темы и пункты, их же ведёт Алиса в Telegram
+  todoTopics    TodoTopic[]
+  todoItems     TodoItem[]
+  botTurns      BotTurn[]
+
   // Счётчики обращений к платным ИИ-роутам
   aiUsage       AiUsage[]
 
@@ -659,4 +664,56 @@ model HxSettings {
   prefs        Json?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
+}
+
+// To-Do: темы заводит сам пользователь («Дела», «Здоровье», «Купить»…),
+// пункты лежат в темах. Отдельными строками, а не в блобе FitnessData:
+// пункты добавляет и Алиса из Telegram, и блоб, который телефон пишет
+// целиком, затирал бы её записи.
+model TodoTopic {
+  id        String     @id @default(cuid())
+  userId    String
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  order     Int        @default(0)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  items     TodoItem[]
+
+  @@index([userId])
+}
+
+// Пункт To-Do. Без темы (topicId = null) — когда Алиса не нашла, куда
+// положить; в приложении он стоит в «Без темы», пока его не переложат.
+model TodoItem {
+  id        String     @id @default(cuid())
+  userId    String
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  topicId   String?
+  topic     TodoTopic? @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  title     String
+  done      Boolean    @default(false)
+  doneAt    DateTime?
+  source    String     @default("app") // app | telegram | planner
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  @@index([userId, done])
+  @@index([topicId])
+}
+
+// Короткая память Алисы: последние реплики переписки в Telegram, чтобы
+// «а ещё яйца» или «удали это» понимались по смыслу разговора.
+// updateId — номер обновления Telegram: повтор того же обновления
+// (Telegram шлёт его снова, если ответ задержался) не выполняется дважды.
+model BotTurn {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      String   // user | assistant
+  text      String
+  updateId  BigInt?  @unique
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
 }

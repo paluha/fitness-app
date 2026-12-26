@@ -1245,6 +1245,56 @@ button:disabled {
 .tx-eyebrow { display: block; font-size: 7px; letter-spacing: .8px; color: #af9c87; margin-bottom: 6px; text-transform: uppercase; font-weight: 700; }
 .tx-card-head h4 { font-size: 17px; letter-spacing: -.5px; margin: 0; font-weight: 700; }
 .tx-badge { font-size: 8px; background: #f4f0ea; border-radius: 6px; padding: 5px 7px; color: #918474; white-space: nowrap; }
+/* To-Do на главной (TodoCard): темы строками, тап раскрывает пункты. */
+.td-card { margin: 0 0 16px; padding: 13px 15px 8px; }
+.td-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; margin-bottom: 4px; }
+.td-head h4 { font-size: 17px; letter-spacing: -.5px; margin: 0; font-weight: 700; color: #1a1712; }
+.td-title { display: inline-flex; align-items: center; gap: 8px; background: none; border: 0; padding: 0; font: inherit; color: #a69b8b; cursor: pointer; min-height: 32px; }
+.td-iconbtn { width: 32px; height: 32px; flex: 0 0 32px; border: 0; border-radius: 8px; background: #f6f3ee; color: #817769; display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+.td-topic + .td-topic { border-top: 1px solid #f1ece4; }
+.td-topicrow { display: flex; align-items: center; gap: 8px; }
+.td-topicbtn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 0; background: none; border: 0; font: inherit; color: #1a1712; text-align: left; cursor: pointer; }
+.td-topicbtn b { font-size: 14px; font-weight: 650; letter-spacing: -.1px; flex: 0 1 auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.td-preview { flex: 1; min-width: 0; font-size: 12px; color: #9b8f80; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.td-topic.is-open .td-topicbtn b { max-width: none; }
+.td-topic.is-open .td-count { margin-left: auto; }
+.td-count { font-size: 12px; font-weight: 600; color: #817466; font-variant-numeric: tabular-nums; }
+.td-topicbtn svg { color: #b5aa9b; flex-shrink: 0; }
+.td-topic.is-unsorted .td-topicbtn b { color: #b65334; }
+.td-body { padding: 0 0 12px; }
+.td-list { list-style: none; margin: 0; padding: 0; }
+.td-item { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; }
+.td-check { width: 26px; height: 26px; flex: 0 0 26px; margin-top: 1px; border: 1px solid #ded7cc; border-radius: 50%; background: #fff; color: var(--green); display: flex; align-items: center; justify-content: center; padding: 0; cursor: pointer; }
+.td-check.is-on { background: #e9f6eb; border-color: #d9e8d7; }
+.td-text { flex: 1; min-width: 0; padding: 4px 0; background: none; border: 0; font: inherit; font-size: 14px; line-height: 1.4; color: #29251f; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.td-item.is-done .td-text { color: #a39a8e; text-decoration: line-through; }
+.td-add { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 0 6px 0 10px; background: #fbf8f4; border: 1px solid #efe8de; border-radius: 10px; color: #b5aa9b; }
+/* 16px — меньше iPhone увеличивает страницу при фокусе. */
+.td-add input { flex: 1; min-width: 0; min-height: 42px; border: 0; background: transparent; font: inherit; font-size: 16px; color: #29251f; outline: none; padding: 0; }
+/* Подсвечиваем всю строку, а не поле внутри неё — иначе две рамки. */
+.td-add input:focus { border: 0; box-shadow: none; }
+.td-add:focus-within { border-color: #f3b9a6; background: #fff; }
+.td-add input::placeholder { color: #a99e90; font-size: 14px; }
+.td-addbtn { border: 0; border-radius: 8px; background: #ff5c35; color: #fff; font: inherit; font-size: 12px; font-weight: 600; padding: 8px 11px; cursor: pointer; }
+.td-done { margin-top: 8px; }
+.td-done .td-list { margin-top: 2px; }
+.td-link { background: none; border: 0; padding: 6px 0; font: inherit; font-size: 12px; font-weight: 600; color: #c34b2d; cursor: pointer; }
+.td-link.is-quiet { color: #9b8f80; font-weight: 500; }
+.td-done .td-link + .td-list + .td-link { display: block; }
+.td-note { font-size: 12px; color: #82796d; line-height: 1.5; margin: 2px 0 10px; }
+.td-empty { padding-bottom: 8px; }
+.td-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.td-chips button { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #e2dacf; background: #fff; border-radius: 14px; padding: 7px 11px; font: inherit; font-size: 12px; color: #57534c; cursor: pointer; }
+.td-import { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; margin: 8px 0 6px; padding: 8px 12px; background: #fbf8f4; border: 1px solid #efe8de; border-radius: 11px; font-size: 12px; color: #6f665b; }
+.td-import span { flex: 1 1 100%; padding-top: 2px; }
+.td-error { color: #b3402a; font-size: 12px; margin: 6px 0; }
+.td-move { display: flex; gap: 8px; margin-top: 4px; }
+.td-move button { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #e2dacf; background: #fff; border-radius: 9px; padding: 9px 12px; font: inherit; font-size: 12px; color: #57534c; cursor: pointer; }
+.td-move button:disabled { opacity: .4; cursor: default; }
+.tx-dialog .td-warn { color: #b3402a; margin-top: 12px; }
+.td-importlist { margin: 10px 0 4px; padding-left: 18px; font-size: 12px; color: #57534c; line-height: 1.6; }
+.td-importlist .is-more { list-style: none; margin-left: -18px; color: #9b8f80; }
+
 /* «Активность» на экране тренировки: велосипед, плавание и т.п. */
 .tx-acts ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .tx-acts li button { width: 100%; display: flex; align-items: center; gap: 10px; padding: 11px 12px; border: 1px solid #efe8de; border-radius: 11px; background: #fbf8f4; text-align: left; font: inherit; color: #1a1712; cursor: pointer; }

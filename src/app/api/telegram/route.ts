@@ -1,207 +1,115 @@
 import { NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
-import { prisma } from '@/lib/prisma';
 import { Prisma } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
+import { isBillingError } from '@/lib/ai-errors';
+import { AlisaModelError, applyPlan, askAlisa, buildState, readPlanner, savePlanner, todoText } from '@/lib/alisa';
+import { updateItem } from '@/lib/todo';
+
+// Алиса — бот в Telegram для одного владельца (TELEGRAM_PLANNER_CHAT_ID).
+// Понимает свободный текст: раскладывает пункты по темам To-Do, ставит
+// события в Планер, отмечает, переносит, отвечает на вопросы о списках.
+
+// Модель думает несколько секунд; Telegram ждёт ответа на вебхук дольше.
+export const maxDuration = 60;
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN_PLANNER;
 const ALLOWED_CHAT_ID = process.env.TELEGRAM_PLANNER_CHAT_ID;
-const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
+// Адрес Telegram можно подменить только для проверки на локальном стенде.
+const TG = `${process.env.TELEGRAM_API_BASE || 'https://api.telegram.org'}/bot${BOT_TOKEN}`;
+const OWNER_EMAIL = 'paveloshmanski@gmail.com';
 
-interface PlannerEvent {
-  id: string;
-  date: string;
-  time: string;
-  title: string;
-  description: string;
-  category: string;
-  done: boolean;
-  reminder: boolean;
-  type: 'event' | 'todo' | 'idea';
-  priority?: string;
-  reminderOffsets?: string[];
-  remindersSent?: string[];
-}
+// Сколько прошлых реплик помнить и как давно: «а ещё яйца» через час
+// ещё относится к покупкам, через сутки — уже нет.
+const HISTORY_TURNS = 12;
+const HISTORY_HOURS = 6;
 
-async function sendTelegram(chatId: number | string, text: string) {
-  await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'Markdown' }),
-  });
-}
+type InlineKeyboard = { text: string; callback_data: string }[][];
 
-function getTodayStr(): string {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
-}
-
-function getTomorrowStr(): string {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  return d.toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
-}
-
-async function getUserId(): Promise<string | null> {
-  const user = await prisma.user.findFirst({
-    where: { email: 'paveloshmanski@gmail.com' },
-    select: { id: true }
-  });
-  return user?.id || null;
-}
-
-async function getEvents(userId: string): Promise<PlannerEvent[]> {
-  const data = await prisma.fitnessData.findUnique({
-    where: { userId },
-    select: { plannerEvents: true }
-  });
-  return (data?.plannerEvents as unknown as PlannerEvent[]) || [];
-}
-
-async function saveEvents(userId: string, events: PlannerEvent[]) {
-  await prisma.fitnessData.update({
-    where: { userId },
-    data: {
-      plannerEvents: events as unknown as Prisma.InputJsonValue,
-      updatedAt: new Date(),
-    },
-  });
-}
-
-const CATEGORY_EMOJI: Record<string, string> = {
-  health: '🏥', business: '💼', personal: '👤', finance: '💰',
-  fitness: '💪', travel: '✈️', other: '📌',
-};
-
-// Build context of existing events for Claude
-function buildEventsContext(events: PlannerEvent[]): string {
-  if (events.length === 0) return 'Список пуст.';
-
-  const lines: string[] = [];
-  const undoneEvents = events.filter(e => !e.done && e.type === 'event').slice(-10);
-  const undoneTodos = events.filter(e => !e.done && e.type === 'todo').slice(-10);
-  const ideas = events.filter(e => e.type === 'idea').slice(-10);
-  const doneRecent = events.filter(e => e.done).slice(-5);
-
-  if (undoneEvents.length > 0) {
-    lines.push('СОБЫТИЯ:');
-    undoneEvents.forEach((e, i) => lines.push(`  [${i}] id=${e.id} "${e.title}" ${e.date} ${e.time} (${e.category})`));
-  }
-  if (undoneTodos.length > 0) {
-    lines.push('ДЕЛА:');
-    undoneTodos.forEach((e, i) => lines.push(`  [${i}] id=${e.id} "${e.title}" приоритет=${e.priority || 'medium'} (${e.category})`));
-  }
-  if (ideas.length > 0) {
-    lines.push('ИДЕИ:');
-    ideas.forEach((e, i) => lines.push(`  [${i}] id=${e.id} "${e.title}"`));
-  }
-  if (doneRecent.length > 0) {
-    lines.push('ВЫПОЛНЕНО (последние):');
-    doneRecent.forEach(e => lines.push(`  ✓ "${e.title}"`));
-  }
-
-  return lines.join('\n');
-}
-
-interface ParsedAction {
-  action: 'add_event' | 'add_todo' | 'add_idea' | 'edit' | 'delete' | 'complete' | 'list' | 'list_all' | 'list_ideas' | 'unknown';
-  target_id?: string; // id of event to edit/delete/complete
-  title?: string;
-  description?: string;
-  date?: string;
-  time?: string;
-  category?: string;
-  priority?: string;
-  reply: string;
-}
-
-async function parseWithClaude(message: string, eventsContext: string): Promise<ParsedAction> {
-  if (!ANTHROPIC_API_KEY) {
-    return { action: 'unknown', reply: 'Claude API key not configured' };
-  }
-
-  const today = getTodayStr();
-  const tomorrow = getTomorrowStr();
-  const now = new Date();
-  const dayOfWeek = now.toLocaleDateString('ru-RU', { weekday: 'long', timeZone: 'America/New_York' });
-
-  const client = new Anthropic({ apiKey: ANTHROPIC_API_KEY });
-
-  const response = await client.messages.create({
-    model: 'claude-haiku-4-5-20251001',
-    max_tokens: 600,
-    system: `You are Alisa, a smart personal assistant. You manage the user's planner: events (with date/time), todos (backlog tasks), and ideas. User speaks Russian.
-
-Today: ${today} (${dayOfWeek}). Tomorrow: ${tomorrow}.
-
-CURRENT PLANNER:
-${eventsContext}
-
-Reply ONLY with raw JSON:
-{
-  "action": "add_event" | "add_todo" | "add_idea" | "edit" | "delete" | "complete" | "list" | "list_all" | "list_ideas" | "unknown",
-  "target_id": "event id to edit/delete/complete (from CURRENT PLANNER above)",
-  "title": "new or updated title",
-  "description": "details",
-  "date": "YYYY-MM-DD",
-  "time": "HH:MM",
-  "category": "health|business|personal|finance|fitness|travel|other",
-  "priority": "high|medium|low",
-  "reply": "friendly confirmation in Russian"
-}
-
-RULES:
-- ADD: "завтра стоматолог в 14" → add_event. "купить молоко" → add_todo. "идея: ..." → add_idea
-- EDIT: "исправь массаж на 15:00" or "перенеси встречу на пятницу" → action=edit, target_id from list, include changed fields only
-- DELETE: "удали массаж" or "удали последнее" → action=delete, target_id from list
-- COMPLETE: "отметь молоко" or "готово молоко" or "сделал X" → action=complete, target_id from list
-- LIST: "что на сегодня" → list. "покажи всё" or "все дела" → list_all. "покажи идеи" → list_ideas
-- DATES: "через неделю" = +7 days. "послезавтра" = +2. "в понедельник" = next Monday. "1 апреля" = 2026-04-01
-- Find the right target_id by matching the title from user's message to items in CURRENT PLANNER
-- If user says "последнее" (last one), use the last item's id from the relevant list
-- reply: short, friendly, Russian, confirm what you did
-- NEVER ask for clarification. ALWAYS add the item as-is. Even short messages like "тест" or "хлеб" → add_todo with that exact title
-- If message has a date/time → add_event. If starts with "идея" → add_idea. Everything else without date → add_todo
-- "добавь тест" → add_todo title="тест". "добавь X в дела" → add_todo title="X"
-- User is busy. Be fast, don't ask questions. Just do it.`,
-    messages: [{ role: 'user', content: message }],
-  });
-
+async function tg(method: string, payload: Record<string, unknown>) {
   try {
-    const text = response.content[0].type === 'text' ? response.content[0].text : '';
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      return JSON.parse(jsonMatch[0]);
-    }
-    return { action: 'unknown', reply: 'Не удалось обработать. Попробуй ещё раз.' };
-  } catch {
-    return { action: 'unknown', reply: 'Ошибка. Попробуй сформулировать иначе.' };
+    const r = await fetch(`${TG}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!r.ok) console.error(`[telegram] ${method} ${r.status}`, (await r.text()).slice(0, 300));
+    return r.ok;
+  } catch (error) {
+    console.error(`[telegram] ${method} failed`, error);
+    return false;
   }
 }
 
-function formatEventsList(events: PlannerEvent[], title: string, filterFn: (e: PlannerEvent) => boolean): string {
-  const filtered = events.filter(filterFn);
-  if (filtered.length === 0) return `${title}\n  _пусто_`;
+// Текст ответа — обычный, без Markdown: в названиях пунктов бывают «_» и
+// «*», и с разметкой Telegram отказывался отправлять такое сообщение.
+const send = (chatId: number | string, text: string, keyboard?: InlineKeyboard) =>
+  tg('sendMessage', { chat_id: chatId, text: text.slice(0, 4000), ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}) });
 
-  const lines = [title];
-  filtered.forEach(e => {
-    const emoji = CATEGORY_EMOJI[e.category] || '📌';
-    const done = e.done ? '✅ ' : '';
-    const time = e.time ? `${e.time} — ` : '';
-    const date = e.date ? ` (${e.date})` : '';
-    lines.push(`  ${done}${emoji} ${time}${e.title}${date}`);
-  });
-  return lines.join('\n');
+const START_TEXT = [
+  'Привет! Я Алиса. Пиши как обычно — я разберусь:',
+  '',
+  '• «купить молоко, хлеб и яйца» — в To-Do, в тему «Купить»',
+  '• «в здоровье: записаться к кардиологу» — в нужную тему',
+  '• «завтра в 14:00 стоматолог» — в Планер, напомню за час',
+  '• «готово молоко», «удали хлеб», «перенеси стоматолога на пятницу»',
+  '• «что купить?», «что на неделе?» — расскажу',
+  '• «создай тему Подарки» — новая тема',
+  '',
+  '/todo — весь To-Do списком',
+].join('\n');
+
+async function ownerId(): Promise<string | null> {
+  const user = await prisma.user.findFirst({ where: { email: OWNER_EMAIL }, select: { id: true } });
+  return user?.id ?? null;
+}
+
+/** Нажатие кнопки темы под ответом: переложить пункт «Без темы». */
+async function onCallback(cb: {
+  id: string;
+  data?: string;
+  message?: { chat?: { id: number }; message_id: number; text?: string };
+}) {
+  const chatId = cb.message?.chat?.id;
+  if (!ALLOWED_CHAT_ID || String(chatId) !== ALLOWED_CHAT_ID) {
+    await tg('answerCallbackQuery', { callback_query_id: cb.id });
+    return;
+  }
+  const m = /^mv:([^:]+):([^:]+)$/.exec(cb.data || '');
+  const userId = await ownerId();
+  if (!m || !userId) {
+    await tg('answerCallbackQuery', { callback_query_id: cb.id });
+    return;
+  }
+  try {
+    await updateItem(userId, m[1], { topicId: m[2] });
+    const topic = await prisma.todoTopic.findFirst({ where: { id: m[2], userId }, select: { name: true } });
+    const label = `→ «${topic?.name ?? 'тема'}»`;
+    await tg('answerCallbackQuery', { callback_query_id: cb.id, text: label.slice(2) });
+    await tg('editMessageText', {
+      chat_id: chatId,
+      message_id: cb.message!.message_id,
+      text: `${cb.message?.text ?? ''}\n${label}`.slice(0, 4000),
+    });
+  } catch {
+    // Пункт уже удалили или тему убрали — кнопка просто гаснет.
+    await tg('answerCallbackQuery', { callback_query_id: cb.id, text: 'Этого пункта уже нет' });
+    await tg('editMessageReplyMarkup', { chat_id: chatId, message_id: cb.message!.message_id, reply_markup: { inline_keyboard: [] } });
+  }
 }
 
 export async function POST(request: Request) {
   let chatId: number | string = 0;
   try {
     const body = await request.json();
-    const message = body.message;
 
-    if (!message?.text || !message?.chat?.id) {
+    if (body.callback_query) {
+      await onCallback(body.callback_query);
       return NextResponse.json({ ok: true });
     }
 
+    const message = body.message;
+    if (!message?.chat?.id) return NextResponse.json({ ok: true });
     chatId = message.chat.id;
 
     // Fail-closed: без заданного ALLOWED_CHAT_ID раньше проверка
@@ -211,154 +119,97 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true });
     }
     if (String(chatId) !== ALLOWED_CHAT_ID) {
-      await sendTelegram(chatId, '⛔ Доступ запрещён.');
+      await send(chatId, '⛔ Доступ запрещён.');
       return NextResponse.json({ ok: true });
     }
 
-    const text = message.text.trim();
-
-    if (text === '/start') {
-      await sendTelegram(chatId,
-        `👋 Привет! Я *Alisa* — твой персональный ассистент.\n\nЯ умею:\n📅 _"завтра в 14:00 стоматолог"_ — событие\n📋 _"купить продукты"_ — задача\n💡 _"идея: запустить рассылку"_ — идея\n✏️ _"перенеси массаж на 15:00"_ — изменить\n✅ _"отметь молоко"_ — выполнено\n🗑 _"удали последнее"_ — удалить\n📊 _"что на сегодня?"_ — список\n📋 _"покажи всё"_ — все дела\n\nПросто пиши как обычно — я разберусь!`
-      );
+    const text: string = (message.text || message.caption || '').trim();
+    if (!text) {
+      await send(chatId, message.voice || message.audio
+        ? 'Голосовые я пока не слушаю — напиши текстом (можно надиктовать клавиатурой).'
+        : 'Я понимаю только текст — напиши словами.');
       return NextResponse.json({ ok: true });
     }
 
-    const userId = await getUserId();
+    if (text === '/start' || text === '/help') {
+      await send(chatId, START_TEXT);
+      return NextResponse.json({ ok: true });
+    }
+
+    const userId = await ownerId();
     if (!userId) {
-      await sendTelegram(chatId, '❌ Пользователь не найден в базе.');
+      await send(chatId, '❌ Пользователь не найден в базе.');
       return NextResponse.json({ ok: true });
     }
 
-    // Load current events for context
-    const events = await getEvents(userId);
-    const context = buildEventsContext(events);
-
-    // Parse with Claude
-    const parsed = await parseWithClaude(text, context);
-
-    // Debug: show what Claude parsed
-    console.log('Parsed action:', parsed.action, 'title:', parsed.title, 'target:', parsed.target_id);
-
-    switch (parsed.action) {
-      case 'list': {
-        const today = getTodayStr();
-        const tomorrow = getTomorrowStr();
-        const parts: string[] = [];
-        parts.push(formatEventsList(events, '📅 *Сегодня:*', e => e.date === today && !e.done));
-        const tmrw = events.filter(e => e.date === tomorrow && !e.done);
-        if (tmrw.length > 0) parts.push(formatEventsList(events, '\n🔜 *Завтра:*', e => e.date === tomorrow && !e.done));
-        const todos = events.filter(e => e.type === 'todo' && !e.done);
-        if (todos.length > 0) parts.push(`\n📋 *Дела (${todos.length}):*\n` + todos.slice(0, 8).map(e => `  • ${e.title}`).join('\n'));
-        await sendTelegram(chatId, parts.join('\n') || 'Ничего не запланировано 🎉');
-        break;
-      }
-
-      case 'list_all': {
-        const parts: string[] = [];
-        parts.push(formatEventsList(events, '📅 *События:*', e => e.type === 'event' && !e.done));
-        parts.push(formatEventsList(events, '\n📋 *Дела:*', e => e.type === 'todo' && !e.done));
-        parts.push(formatEventsList(events, '\n💡 *Идеи:*', e => e.type === 'idea'));
-        const doneCount = events.filter(e => e.done).length;
-        if (doneCount > 0) parts.push(`\n✅ _Выполнено: ${doneCount}_`);
-        await sendTelegram(chatId, parts.join('\n'));
-        break;
-      }
-
-      case 'list_ideas': {
-        await sendTelegram(chatId, formatEventsList(events, '💡 *Идеи:*', e => e.type === 'idea'));
-        break;
-      }
-
-      case 'add_event':
-      case 'add_todo':
-      case 'add_idea': {
-        const type = parsed.action === 'add_event' ? 'event' : parsed.action === 'add_todo' ? 'todo' : 'idea';
-        const newEvent: PlannerEvent = {
-          id: `ev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          date: parsed.date || '',
-          time: parsed.time || '',
-          title: parsed.title || text,
-          description: parsed.description || '',
-          category: parsed.category || 'other',
-          done: false,
-          reminder: type === 'event',
-          type,
-          priority: parsed.priority || 'medium',
-          reminderOffsets: type === 'event' && parsed.date && parsed.time ? ['1h'] : [],
-        };
-        events.push(newEvent);
-        await saveEvents(userId, events);
-        await sendTelegram(chatId, parsed.reply || '✅ Добавлено!');
-        break;
-      }
-
-      case 'edit': {
-        if (!parsed.target_id) {
-          await sendTelegram(chatId, parsed.reply || '❓ Не понял что исправить. Уточни.');
-          break;
-        }
-        const idx = events.findIndex(e => e.id === parsed.target_id);
-        if (idx === -1) {
-          await sendTelegram(chatId, '❓ Не нашла это событие. Попробуй "покажи всё".');
-          break;
-        }
-        if (parsed.title) events[idx].title = parsed.title;
-        if (parsed.description) events[idx].description = parsed.description;
-        if (parsed.date) events[idx].date = parsed.date;
-        if (parsed.time) events[idx].time = parsed.time;
-        if (parsed.category) events[idx].category = parsed.category;
-        if (parsed.priority) events[idx].priority = parsed.priority;
-        await saveEvents(userId, events);
-        await sendTelegram(chatId, parsed.reply || '✏️ Исправлено!');
-        break;
-      }
-
-      case 'delete': {
-        if (!parsed.target_id) {
-          await sendTelegram(chatId, parsed.reply || '❓ Не понял что удалить.');
-          break;
-        }
-        const deleteIdx = events.findIndex(e => e.id === parsed.target_id);
-        if (deleteIdx === -1) {
-          await sendTelegram(chatId, '❓ Не нашла это событие.');
-          break;
-        }
-        const deleted = events.splice(deleteIdx, 1)[0];
-        await saveEvents(userId, events);
-        await sendTelegram(chatId, parsed.reply || `🗑 Удалено: "${deleted.title}"`);
-        break;
-      }
-
-      case 'complete': {
-        if (!parsed.target_id) {
-          await sendTelegram(chatId, parsed.reply || '❓ Не понял что отметить.');
-          break;
-        }
-        const completeIdx = events.findIndex(e => e.id === parsed.target_id);
-        if (completeIdx === -1) {
-          await sendTelegram(chatId, '❓ Не нашла это событие.');
-          break;
-        }
-        events[completeIdx].done = true;
-        await saveEvents(userId, events);
-        await sendTelegram(chatId, parsed.reply || `✅ Выполнено: "${events[completeIdx].title}"`);
-        break;
-      }
-
-      default:
-        await sendTelegram(chatId, parsed.reply || 'Не совсем поняла. Попробуй сформулировать как задачу, событие или идею.');
+    if (text === '/todo') {
+      await send(chatId, await todoText(userId));
+      return NextResponse.json({ ok: true });
     }
+
+    if (!process.env.ANTHROPIC_API_KEY) {
+      await send(chatId, 'ИИ не настроен на сервере.');
+      return NextResponse.json({ ok: true });
+    }
+
+    // Telegram повторяет обновление, если ответ задержался. Номер
+    // обновления уникален: второй раз то же сообщение не выполняем.
+    const since = new Date(Date.now() - HISTORY_HOURS * 3600e3);
+    const history = (await prisma.botTurn.findMany({
+      where: { userId, createdAt: { gte: since } },
+      orderBy: { createdAt: 'desc' },
+      take: HISTORY_TURNS,
+    })).reverse();
+    try {
+      await prisma.botTurn.create({
+        data: { userId, role: 'user', text: text.slice(0, 2000), updateId: typeof body.update_id === 'number' ? BigInt(body.update_id) : null },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') return NextResponse.json({ ok: true });
+      throw error;
+    }
+
+    await tg('sendChatAction', { chat_id: chatId, action: 'typing' });
+
+    const events = await readPlanner(userId);
+    const state = await buildState(userId, events);
+    const plan = await askAlisa(history.map(h => ({ role: h.role === 'assistant' ? 'assistant' : 'user', text: h.text })), text, state.text);
+    const result = await applyPlan(userId, plan, state.refs, events);
+    if (result.plannerChanged) await savePlanner(userId, events);
+
+    let reply = plan.reply.trim() || 'Готово.';
+    if (result.notes.length) reply += '\n\n⚠️ ' + result.notes.join('; ');
+
+    // Один пункт без темы — под ответом кнопки тем, чтобы переложить в одно касание.
+    let keyboard: InlineKeyboard | undefined;
+    if (result.unsorted.length === 1) {
+      const topics = await prisma.todoTopic.findMany({ where: { userId }, orderBy: [{ order: 'asc' }, { createdAt: 'asc' }], take: 12 });
+      if (topics.length) {
+        const buttons = topics.map(t => ({ text: t.name, callback_data: `mv:${result.unsorted[0].id}:${t.id}` }));
+        keyboard = [];
+        for (let i = 0; i < buttons.length; i += 3) keyboard.push(buttons.slice(i, i + 3));
+      }
+    }
+    await send(chatId, reply, keyboard);
+    await prisma.botTurn.create({ data: { userId, role: 'assistant', text: reply.slice(0, 2000) } });
+
+    // Память не копим: всё старше недели больше не нужно.
+    await prisma.botTurn.deleteMany({ where: { userId, createdAt: { lt: new Date(Date.now() - 7 * 864e5) } } }).catch(() => {});
 
     return NextResponse.json({ ok: true });
   } catch (error) {
     console.error('Telegram webhook error:', error);
     // Текст ошибки наружу не отдаём: сообщения Prisma содержат имена
     // таблиц и колонок, иногда адрес базы. Подробности — только в логах.
-    if (chatId && chatId !== 0 && String(chatId) === ALLOWED_CHAT_ID) {
-      try {
-        await sendTelegram(chatId, '⚠️ Не получилось обработать — попробуй ещё раз.');
-      } catch { /* ignore */ }
+    if (chatId && String(chatId) === ALLOWED_CHAT_ID) {
+      const text = isBillingError(error)
+        ? '⚠️ ИИ сейчас недоступен: закончился баланс сервиса ИИ. Записать смогу, как только его пополнят.'
+        : error instanceof Anthropic.RateLimitError
+          ? '⚠️ ИИ перегружен — повтори через минуту.'
+          : error instanceof AlisaModelError
+            ? '⚠️ Не разобрала ответ — сформулируй чуть иначе.'
+            : '⚠️ Не получилось обработать — попробуй ещё раз.';
+      await send(chatId, text);
     }
     return NextResponse.json({ ok: true });
   }

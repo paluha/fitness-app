@@ -50,6 +50,7 @@ import { activityShort, customActivityNames, dayActivities, type DayActivity } f
 import { frequentMeals } from '@/lib/quick-meals';
 import { nextRestAlarmId, scheduleRestAlarm, clearRestAlarm } from '@/lib/rest-alarm';
 import { RestFloat, publishRest, clearRest } from '@/components/RestFloat';
+import { TodoCard } from '@/components/TodoCard';
 import { DayActivities } from '@/components/DayActivities';
 import { type HoldTarget, bestDoneSet, holdSeconds, holdTarget, holdTargetText, isTimedExercise, planHasWeight, setHasData, setResultText } from '@/lib/timed-sets';
 
@@ -4380,6 +4381,20 @@ export default function FitnessPage() {
     }
     setPlannerEventsRaw(events);
   }, []);
+  // Дела без даты из Планера можно перенести в To-Do. Убираем их функцией
+  // от текущего списка: перенос ждёт ответа сервера, и Планер за это
+  // время мог обновиться.
+  const plannerTodos = useMemo(
+    () => plannerEvents
+      .filter(e => e.type !== 'idea' && !e.date && !e.done && !e.archived && !e.programEnd && e.title?.trim())
+      .map(e => ({ id: e.id, title: e.title })),
+    [plannerEvents],
+  );
+  const removePlannerTodos = useCallback((ids: string[]) => {
+    plannerUserChanged.current = true;
+    userMadeChangeRef.current = true;
+    setPlannerEventsRaw(prev => prev.filter(e => !ids.includes(e.id)));
+  }, []);
   const [showMeasurementModal, setShowMeasurementModal] = useState(false);
   const [editingMeasurement, setEditingMeasurement] = useState<BodyMeasurement | null>(null);
   const [userSettings, setUserSettings] = useState<UserSettings>({ language: 'ru', timezone: 'Europe/Moscow' });
@@ -7372,7 +7387,9 @@ export default function FitnessPage() {
                 {userSettings.language === 'ru' ? 'Питание' : 'Nutrition'} <span>↗</span>
               </button>
             </div>
-            
+
+            <TodoCard plannerTodos={plannerTodos} onPlannerImported={removePlannerTodos} />
+
                         {/* Заголовок тренировки по макету: кикер, крупное название, календарь */}
             {!viewingPastWorkout && programState === 'loading' && (
               <div className="tx-progtitle" aria-hidden="true"><i /><i /></div>
