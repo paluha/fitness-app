@@ -50,7 +50,7 @@ import { activityShort, customActivityNames, dayActivities, type DayActivity } f
 import { frequentMeals } from '@/lib/quick-meals';
 import { nextRestAlarmId, scheduleRestAlarm, clearRestAlarm } from '@/lib/rest-alarm';
 import { RestFloat, publishRest, clearRest } from '@/components/RestFloat';
-import { TodoCard } from '@/components/TodoCard';
+import { TodoQuick } from '@/components/TodoQuick';
 import { DayActivities } from '@/components/DayActivities';
 import { type HoldTarget, bestDoneSet, holdSeconds, holdTarget, holdTargetText, isTimedExercise, planHasWeight, setHasData, setResultText } from '@/lib/timed-sets';
 
@@ -7079,6 +7079,8 @@ export default function FitnessPage() {
           <div className="tx-welcome" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       Welcome to <b>Train<span>X</span></b>, {userSettings.name || 'Атлет'}
                     </div>
+                    {/* To-Do: кнопка с числом, список выезжает снизу поверх экрана */}
+                    <TodoQuick plannerTodos={plannerTodos} onPlannerImported={removePlannerTodos} />
                     {/* Кружок юзера — открывает раздел «Я» */}
                     <button
                       onClick={() => { setView('profile'); localStorage.setItem('fitness_view', 'profile'); setShowProfileDropdown(false); }}
@@ -7387,8 +7389,6 @@ export default function FitnessPage() {
                 {userSettings.language === 'ru' ? 'Питание' : 'Nutrition'} <span>↗</span>
               </button>
             </div>
-
-            <TodoCard plannerTodos={plannerTodos} onPlannerImported={removePlannerTodos} />
 
                         {/* Заголовок тренировки по макету: кикер, крупное название, календарь */}
             {!viewingPastWorkout && programState === 'loading' && (

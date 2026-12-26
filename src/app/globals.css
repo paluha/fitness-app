@@ -1245,11 +1245,53 @@ button:disabled {
 .tx-eyebrow { display: block; font-size: 7px; letter-spacing: .8px; color: #af9c87; margin-bottom: 6px; text-transform: uppercase; font-weight: 700; }
 .tx-card-head h4 { font-size: 17px; letter-spacing: -.5px; margin: 0; font-weight: 700; }
 .tx-badge { font-size: 8px; background: #f4f0ea; border-radius: 6px; padding: 5px 7px; color: #918474; white-space: nowrap; }
-/* To-Do на главной (TodoCard): темы строками, тап раскрывает пункты. */
-.td-card { margin: 0 0 16px; padding: 13px 15px 8px; }
+/* To-Do: кнопка в шапке (TodoQuick) и панель снизу поверх экрана. */
+.tx-todobtn {
+  width: 36px; height: 36px; flex-shrink: 0; padding: 0;
+  border: 1px solid #e2dbd1; border-radius: 50%;
+  background: #fff; color: var(--text-primary);
+  display: flex; align-items: center; justify-content: center;
+  cursor: pointer; position: relative;
+}
+.tx-todobtn > b {
+  position: absolute; top: -5px; right: -6px;
+  min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box;
+  border: 2px solid var(--bg-primary); border-radius: 9px;
+  background: #ff5c35; color: #fff;
+  font-size: 10px; font-weight: 700; line-height: 14px; text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+html.td-sheet-open, html.td-sheet-open body { overflow: hidden; }
+.td-sheet-backdrop {
+  position: fixed; inset: 0; z-index: 500;
+  background: #211a1466; opacity: 0; pointer-events: none;
+  transition: opacity .22s ease;
+}
+.td-sheet-backdrop.is-open { opacity: 1; pointer-events: auto; }
+.td-sheet {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 501;
+  max-width: 600px; margin: 0 auto;
+  height: 86vh;
+  height: min(86dvh, calc(100dvh - 48px - env(safe-area-inset-top, 0px)));
+  display: flex; flex-direction: column;
+  background: #fff; border-radius: 22px 22px 0 0;
+  box-shadow: 0 -12px 40px #211a1424;
+  transform: translateY(105%); visibility: hidden;
+  transition: transform .28s cubic-bezier(.2, .8, .2, 1), visibility 0s linear .28s;
+}
+.td-sheet.is-open { transform: none; visibility: visible; transition: transform .28s cubic-bezier(.2, .8, .2, 1); }
+.td-sheet-grab { flex: none; height: 22px; display: flex; align-items: center; justify-content: center; touch-action: none; cursor: grab; }
+.td-sheet-grab::before { content: ''; width: 40px; height: 5px; border-radius: 3px; background: #e2dacf; }
+.td-sheet-scroll {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  padding: 0 18px calc(28px + env(safe-area-inset-bottom, 0px));
+}
+.td-sheet .td-head { position: sticky; top: 0; z-index: 1; background: #fff; padding: 2px 0 8px; margin-bottom: 0; touch-action: none; }
+.td-headbtns { display: flex; gap: 8px; }
+/* Содержимое панели To-Do (TodoCard): темы строками, тап раскрывает пункты. */
 .td-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; margin-bottom: 4px; }
 .td-head h4 { font-size: 17px; letter-spacing: -.5px; margin: 0; font-weight: 700; color: #1a1712; }
-.td-title { display: inline-flex; align-items: center; gap: 8px; background: none; border: 0; padding: 0; font: inherit; color: #a69b8b; cursor: pointer; min-height: 32px; }
+.td-title { display: inline-flex; align-items: center; gap: 8px; color: #a69b8b; min-height: 32px; }
 .td-iconbtn { width: 32px; height: 32px; flex: 0 0 32px; border: 0; border-radius: 8px; background: #f6f3ee; color: #817769; display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
 .td-topic + .td-topic { border-top: 1px solid #f1ece4; }
 .td-topicrow { display: flex; align-items: center; gap: 8px; }

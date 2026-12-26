@@ -1,14 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, MoreHorizontal, Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, MoreHorizontal, Plus, Trash2, X } from 'lucide-react';
 import { TxDialog } from './TxDialog';
 import type { TodoItemDto, TodoState, TodoTopicDto } from '@/lib/todo';
 
 /**
- * To-Do на главной: темы, которые заводит сам человек («Дела», «Здоровье»,
- * «Купить»…), в каждой — пункты с галочкой. Те же темы видит Алиса в
- * Telegram и складывает туда то, что ей написали.
+ * To-Do (панель из шапки, см. TodoQuick): темы, которые заводит сам человек
+ * («Дела», «Здоровье», «Купить»…), в каждой — пункты с галочкой. Те же темы
+ * видит Алиса в Telegram и складывает туда то, что ей написали.
  *
  * Список компактный: темы свёрнуты в строки с первыми пунктами, тап
  * раскрывает тему. Сделанные уходят вниз темы под «Сделано».
@@ -17,7 +17,6 @@ import type { TodoItemDto, TodoState, TodoTopicDto } from '@/lib/todo';
 const SUGGESTED = ['Дела', 'Здоровье', 'Купить', 'Хочу'];
 const NO_TOPIC = '__none__';
 const OPEN_KEY = 'todo_open_topics';
-const CARD_KEY = 'todo_card_open';
 const IMPORT_SKIP_KEY = 'todo_planner_skip';
 
 type Op = Record<string, unknown> & { op: string };
@@ -34,15 +33,19 @@ function readSet(key: string): Set<string> {
   try { return new Set(JSON.parse(localStorage.getItem(key) || '[]')); } catch { return new Set(); }
 }
 
-export function TodoCard({ plannerTodos, onPlannerImported }: {
+export function TodoCard({ plannerTodos, onPlannerImported, open, onClose, onCount }: {
   /** Дела без даты из Планера — их можно перенести сюда одним нажатием. */
   plannerTodos: PlannerTodo[];
   onPlannerImported: (ids: string[]) => void;
+  /** Панель на экране: при открытии подтягиваем свежее (пишет и Алиса). */
+  open: boolean;
+  onClose: () => void;
+  /** Число открытых пунктов — для значка на кнопке в шапке. */
+  onCount: (n: number) => void;
 }) {
   const [data, setData] = useState<TodoState | null>(null);
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState('');
-  const [cardOpen, setCardOpen] = useState(true);
   const [openTopics, setOpenTopics] = useState<Set<string>>(new Set());
   const [doneOpen, setDoneOpen] = useState<Set<string>>(new Set());
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -60,7 +63,6 @@ export function TodoCard({ plannerTodos, onPlannerImported }: {
   useEffect(() => {
     setOpenTopics(readSet(OPEN_KEY));
     try {
-      setCardOpen(localStorage.getItem(CARD_KEY) !== '0');
       setImportSkip(Number(localStorage.getItem(IMPORT_SKIP_KEY) || 0));
     } catch { /* нет доступа к памяти — значения по умолчанию */ }
   }, []);
@@ -88,6 +90,11 @@ export function TodoCard({ plannerTodos, onPlannerImported }: {
     return () => { document.removeEventListener('visibilitychange', onVisible); clearInterval(timer); };
   }, [load]);
 
+  useEffect(() => { if (open) void load(); }, [open, load]);
+
+  const openCount = data ? data.items.filter(i => !i.done).length : null;
+  useEffect(() => { if (openCount !== null) onCount(openCount); }, [openCount, onCount]);
+
   /** Действие: сразу на экране, потом на сервере; ответ сервера — истина. */
   const send = useCallback(async (op: Op, optimistic?: (s: TodoState) => TodoState) => {
     if (optimistic) setData(s => (s ? optimistic(s) : s));
@@ -112,12 +119,6 @@ export function TodoCard({ plannerTodos, onPlannerImported }: {
       if (pendingRef.current === 0 && seq === seqRef.current) void load();
     }
   }, [load]);
-
-  const toggleCard = () => {
-    const v = !cardOpen;
-    setCardOpen(v);
-    try { localStorage.setItem(CARD_KEY, v ? '1' : '0'); } catch { /* не страшно */ }
-  };
 
   const toggleTopic = (key: string) => {
     setOpenTopics(prev => {
@@ -150,18 +151,36 @@ export function TodoCard({ plannerTodos, onPlannerImported }: {
     return ok;
   };
 
+  const head = (
+    <div className="td-head">
+      <div className="td-title">
+        <h4>To-Do</h4>
+        {!!openCount && <span className="tx-badge">{openCount}</span>}
+      </div>
+      <div className="td-headbtns">
+        {data && data.topics.length > 0 && (
+          <button type="button" className="td-iconbtn" onClick={() => setTopicDlg('new')} aria-label="Новая тема">
+            <Plus size={17} />
+          </button>
+        )}
+        <button type="button" className="td-iconbtn" onClick={onClose} aria-label="Закрыть To-Do">
+          <X size={18} />
+        </button>
+      </div>
+    </div>
+  );
+
   if (!data) {
     return (
-      <section className="tx-card td-card" aria-busy={!failed}>
-        <div className="td-head"><h4>To-Do</h4></div>
-        {failed && (
-          <p className="td-note">Список не загрузился. <button type="button" className="td-link" onClick={() => void load()}>Повторить</button></p>
-        )}
-      </section>
+      <div className="td-panel" aria-busy={!failed}>
+        {head}
+        {failed
+          ? <p className="td-note">Список не загрузился. <button type="button" className="td-link" onClick={() => void load()}>Повторить</button></p>
+          : <p className="td-note">Загружаю…</p>}
+      </div>
     );
   }
 
-  const openItems = data.items.filter(i => !i.done);
   const groups: { key: string; topic: TodoTopicDto | null }[] = [
     ...(data.items.some(i => !i.topicId && !i.done) ? [{ key: NO_TOPIC, topic: null }] : []),
     ...data.topics.map(t => ({ key: t.id, topic: t })),
@@ -170,22 +189,9 @@ export function TodoCard({ plannerTodos, onPlannerImported }: {
   const suggestions = SUGGESTED.filter(n => !data.topics.some(t => t.name.toLowerCase() === n.toLowerCase()));
 
   return (
-    <section className="tx-card td-card">
-      <div className="td-head">
-        <button type="button" className="td-title" onClick={toggleCard} aria-expanded={cardOpen}>
-          <h4>To-Do</h4>
-          {openItems.length > 0 && <span className="tx-badge">{openItems.length}</span>}
-          {cardOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-        </button>
-        {cardOpen && data.topics.length > 0 && (
-          <button type="button" className="td-iconbtn" onClick={() => setTopicDlg('new')} aria-label="Новая тема">
-            <Plus size={17} />
-          </button>
-        )}
-      </div>
+    <div className="td-panel">
+      {head}
 
-      {cardOpen && (
-        <>
           {groups.length === 0 && (
             <div className="td-empty">
               <p className="td-note">Заведите темы и складывайте в них, что нужно сделать или что хочется. Алиса в Telegram пишет в те же темы.</p>
@@ -280,8 +286,6 @@ export function TodoCard({ plannerTodos, onPlannerImported }: {
           )}
 
           {error && <p className="td-error" role="alert">{error}</p>}
-        </>
-      )}
 
       {itemDlg && (
         <ItemDialog
@@ -365,7 +369,7 @@ export function TodoCard({ plannerTodos, onPlannerImported }: {
           }}
         />
       )}
-    </section>
+    </div>
   );
 }
 
