@@ -1336,6 +1336,43 @@ html.td-sheet-open, html.td-sheet-open body { overflow: hidden; }
 .tx-dialog .td-warn { color: #b3402a; margin-top: 12px; }
 .td-importlist { margin: 10px 0 4px; padding-left: 18px; font-size: 12px; color: #57534c; line-height: 1.6; }
 .td-importlist .is-more { list-style: none; margin-left: -18px; color: #9b8f80; }
+/* To-Do: вкладки «Списки | Календарь» и календарь «что делал» (TodoCalendar). */
+.td-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; margin: 2px 0 10px; background: #f4f0ea; border-radius: 11px; }
+.td-tabs button { min-height: 34px; border: 0; border-radius: 8px; background: none; font: inherit; font-size: 13px; font-weight: 600; color: #8c8172; cursor: pointer; }
+.td-tabs button.is-on { background: #fff; color: #1a1712; box-shadow: 0 1px 3px #211a141a; }
+.td-eyebrow { display: block; margin: 14px 0 8px; font-size: 10px; letter-spacing: .8px; text-transform: uppercase; font-weight: 700; color: #a69b8b; }
+.td-cal > .td-eyebrow:first-child { margin-top: 4px; }
+.td-hchips { display: flex; flex-wrap: wrap; gap: 7px; }
+.td-hchip { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 13px; border: 1px solid #e6dfd4; border-radius: 18px; background: #fff; font: inherit; font-size: 14px; color: #29251f; cursor: pointer; max-width: 100%; }
+.td-hchip > i { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.td-hchip.is-on { font-weight: 600; }
+.td-hchip.is-add { color: #817769; border-style: dashed; }
+.tx-dialog .td-hchips { margin-bottom: 14px; }
+.td-month { display: flex; align-items: center; justify-content: space-between; margin: 18px 0 6px; }
+.td-month h5 { margin: 0; font-size: 15px; font-weight: 650; color: #1a1712; letter-spacing: -.2px; }
+.td-month .td-iconbtn:disabled { opacity: .35; cursor: default; }
+.td-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
+.td-wd { text-align: center; font-size: 10px; font-weight: 600; color: #a69b8b; padding: 2px 0 4px; }
+.td-day { height: 46px; padding: 6px 0 0; border: 0; border-radius: 10px; background: none; font: inherit; color: #29251f; display: flex; flex-direction: column; align-items: center; gap: 5px; cursor: pointer; min-width: 0; }
+.td-day > b { font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.td-day.is-today > b { color: #ff5c35; font-weight: 750; }
+.td-day.is-today { box-shadow: inset 0 0 0 1.5px #ffcdbd; }
+.td-day.is-hit > b { font-weight: 700; color: inherit; }
+.td-day:disabled { color: #d3cabe; cursor: default; }
+.td-day.is-out { visibility: hidden; }
+.td-dots { display: flex; align-items: center; gap: 3px; height: 8px; }
+.td-dots > i { width: 7px; height: 7px; border-radius: 50%; }
+.td-dots > em { font-style: normal; font-size: 9px; color: #9b8f80; line-height: 1; }
+.td-last { list-style: none; margin: 0; padding: 0; }
+.td-last > li { display: flex; align-items: center; gap: 8px; border-top: 1px solid #f1ece4; }
+.td-last > li:first-child { border-top: 0; }
+.td-last > li.is-focus { background: #faf7f2; border-radius: 10px; margin: 0 -8px; padding: 0 8px; }
+.td-lastbtn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 54px; padding: 0; border: 0; background: none; font: inherit; color: #1a1712; text-align: left; cursor: pointer; }
+.td-lastbtn > i { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.td-lastname { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.td-lastname b { font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.td-lastname small, .td-lastwhen small { font-size: 11.5px; color: #9b8f80; }
+.td-lastwhen { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 13px; font-weight: 600; color: #29251f; }
 
 /* «Активность» на экране тренировки: велосипед, плавание и т.п. */
 .tx-acts ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

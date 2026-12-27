@@ -11,7 +11,18 @@ export const TODO_LIMITS = {
   // Сделанные храним, но в список отдаём только последние: остальные
   // никому не нужны и раздували бы ответ.
   doneShown: 200,
+  habitName: 40,
+  habits: 60,
+  // Отметки в ответе — за этот срок (календарь листается на год назад);
+  // «последний раз» и «всего» по занятию считаются по всем.
+  marksDays: 400,
 };
+
+export type TodoHabitDto = { id: string; name: string; color: number; lastDay: string | null; total: number };
+export type TodoMarkDto = { habitId: string; day: string };
+
+/** Сколько цветов у точек календаря (сами цвета — на экране). */
+export const HABIT_COLORS = 8;
 
 export type TodoTopicDto = { id: string; name: string; order: number };
 export type TodoItemDto = {
@@ -23,7 +34,7 @@ export type TodoItemDto = {
   createdAt: string;
   source: string;
 };
-export type TodoState = { topics: TodoTopicDto[]; items: TodoItemDto[] };
+export type TodoState = { topics: TodoTopicDto[]; items: TodoItemDto[]; habits: TodoHabitDto[]; marks: TodoMarkDto[] };
 
 export class TodoError extends Error {
   constructor(message: string, public status = 400) { super(message); }
@@ -37,12 +48,23 @@ function clean(text: unknown, max: number, what: string): string {
 }
 
 export async function todoState(userId: string): Promise<TodoState> {
-  const [topics, open, done] = await Promise.all([
+  const since = utcDay(Date.now() - TODO_LIMITS.marksDays * 864e5);
+  const [topics, open, done, habits, marks, stats] = await Promise.all([
     prisma.todoTopic.findMany({ where: { userId }, orderBy: [{ order: 'asc' }, { createdAt: 'asc' }] }),
     prisma.todoItem.findMany({ where: { userId, done: false }, orderBy: { createdAt: 'asc' } }),
     prisma.todoItem.findMany({ where: { userId, done: true }, orderBy: { doneAt: 'desc' }, take: TODO_LIMITS.doneShown }),
+    prisma.todoHabit.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } }),
+    prisma.todoMark.findMany({ where: { userId, day: { gte: since } }, orderBy: { day: 'asc' }, select: { habitId: true, day: true } }),
+    prisma.todoMark.groupBy({ by: ['habitId'], where: { userId }, _max: { day: true }, _count: { _all: true } }),
   ]);
+  const stat = new Map(stats.map(s => [s.habitId, s]));
   return {
+    habits: habits.map(h => ({
+      id: h.id, name: h.name, color: h.color,
+      lastDay: stat.get(h.id)?._max.day ?? null,
+      total: stat.get(h.id)?._count._all ?? 0,
+    })),
+    marks,
     topics: topics.map(t => ({ id: t.id, name: t.name, order: t.order })),
     items: [...open, ...done].map(i => ({
       id: i.id,
@@ -140,4 +162,91 @@ export async function deleteItem(userId: string, id: unknown) {
 export async function clearDone(userId: string, topicId: unknown) {
   const tid = await ownTopic(userId, typeof topicId === 'string' ? topicId : null);
   await prisma.todoItem.deleteMany({ where: { userId, topicId: tid, done: true } });
+}
+
+// ── Отметки: «что делал в какой день» ─────────────────────────────────
+
+/** ГГГГ-ММ-ДД по UTC — для границ, где час-другой роли не играет. */
+export function utcDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/** Настоящий день вида ГГГГ-ММ-ДД, не из будущего. День берём с телефона
+ *  человека, поэтому «будущее» считаем с запасом на самый восточный пояс. */
+function cleanDay(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  // «2026-13-01» Date не разберёт вовсе, «2026-02-30» превратит в 2 марта.
+  const ms = /^\d{4}-\d{2}-\d{2}$/.test(s) ? Date.parse(s + 'T00:00:00Z') : NaN;
+  if (!Number.isFinite(ms) || utcDay(ms) !== s) throw new TodoError('день: нужен ГГГГ-ММ-ДД');
+  if (s > utcDay(Date.now() + 14 * 3600e3)) throw new TodoError('этот день ещё не наступил');
+  if (s < '2000-01-01') throw new TodoError('слишком давний день');
+  return s;
+}
+
+async function ownHabit(userId: string, id: unknown) {
+  const h = typeof id === 'string' ? await prisma.todoHabit.findFirst({ where: { id, userId } }) : null;
+  if (!h) throw new TodoError('занятие не найдено', 404);
+  return h;
+}
+
+export async function createHabit(userId: string, rawName: unknown) {
+  const name = clean(rawName, TODO_LIMITS.habitName, 'название');
+  const existing = await prisma.todoHabit.findMany({ where: { userId }, select: { name: true, color: true } });
+  if (existing.length >= TODO_LIMITS.habits) throw new TodoError('слишком много занятий');
+  if (existing.some(h => sameName(h.name, name))) throw new TodoError('такое уже есть', 409);
+  // Цвет — первый свободный, чтобы точки разных занятий не путались.
+  const used = new Set(existing.map(h => h.color));
+  let color = 0;
+  while (used.has(color) && color < HABIT_COLORS) color++;
+  if (color >= HABIT_COLORS) color = existing.length % HABIT_COLORS;
+  return prisma.todoHabit.create({ data: { userId, name, color } });
+}
+
+// Регистр сравниваем здесь, а не в базе: «БАНЯ» = «баня» в базе зависит от
+// её настроек языка (на копии для проверок кириллица так не совпадала).
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** Занятие с таким названием (без учёта регистра) или новое. */
+export async function findOrCreateHabit(userId: string, rawName: unknown) {
+  const name = clean(rawName, TODO_LIMITS.habitName, 'название');
+  const all = await prisma.todoHabit.findMany({ where: { userId } });
+  return all.find(h => sameName(h.name, name)) ?? createHabit(userId, name);
+}
+
+export async function renameHabit(userId: string, id: unknown, rawName: unknown) {
+  const h = await ownHabit(userId, id);
+  const name = clean(rawName, TODO_LIMITS.habitName, 'название');
+  const others = await prisma.todoHabit.findMany({ where: { userId, id: { not: h.id } }, select: { name: true } });
+  if (others.some(o => sameName(o.name, name))) throw new TodoError('такое уже есть', 409);
+  return prisma.todoHabit.update({ where: { id: h.id }, data: { name } });
+}
+
+/** Занятие удаляется вместе со всеми своими отметками. */
+export async function deleteHabit(userId: string, id: unknown) {
+  const h = await ownHabit(userId, id);
+  await prisma.todoHabit.delete({ where: { id: h.id } });
+}
+
+/** Поставить или снять отметку. Повтор того же — без ошибки. */
+export async function setMark(userId: string, habitId: unknown, rawDay: unknown, on: boolean, source = 'app') {
+  const h = await ownHabit(userId, habitId);
+  const day = cleanDay(rawDay);
+  if (on) {
+    await prisma.todoMark.upsert({
+      where: { habitId_day: { habitId: h.id, day } },
+      create: { userId, habitId: h.id, day, source },
+      update: {},
+    });
+  } else {
+    await prisma.todoMark.deleteMany({ where: { userId, habitId: h.id, day } });
+  }
+  return { habit: h, day };
+}
+
+/** Отметить день по названию занятия: найдёт заведённое или заведёт новое.
+ *  День проверяется до создания — неверная дата не оставит пустое занятие. */
+export async function markByName(userId: string, rawName: unknown, rawDay: unknown, source = 'app') {
+  cleanDay(rawDay);
+  const h = await findOrCreateHabit(userId, rawName);
+  return setMark(userId, h.id, rawDay, true, source);
 }

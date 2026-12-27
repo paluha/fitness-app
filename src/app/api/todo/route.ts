@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import {
-  TodoError, addItems, clearDone, createTopic, deleteItem, deleteTopic,
-  moveTopic, renameTopic, todoState, updateItem,
+  TodoError, addItems, clearDone, createHabit, createTopic, deleteHabit, deleteItem, deleteTopic,
+  markByName, moveTopic, renameHabit, renameTopic, setMark, todoState, updateItem,
 } from '@/lib/todo';
 
 // To-Do: только свои темы и пункты. Тренер чужие не видит — каждый запрос
@@ -52,6 +52,13 @@ export async function POST(request: Request) {
         await addItems(userId, body.topicId ?? null, titles, 'planner');
         break;
       }
+      // Календарь «что делал»: занятия и отметки по дням.
+      case 'habit.create': await createHabit(userId, body.name); break;
+      case 'habit.rename': await renameHabit(userId, body.id, body.name); break;
+      case 'habit.delete': await deleteHabit(userId, body.id); break;
+      case 'mark.set': await setMark(userId, body.habitId, body.day, body.on === true); break;
+      // Новое (или уже заведённое с тем же названием) — и сразу отметка дня.
+      case 'mark.add': await markByName(userId, body.name, body.day); break;
       default:
         return NextResponse.json({ error: 'unknown op' }, { status: 400 });
     }

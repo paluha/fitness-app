@@ -87,6 +87,8 @@ model User {
   todoTopics    TodoTopic[]
   todoItems     TodoItem[]
   botTurns      BotTurn[]
+  todoHabits    TodoHabit[]
+  todoMarks     TodoMark[]
 
   // Счётчики обращений к платным ИИ-роутам
   aiUsage       AiUsage[]
@@ -716,4 +718,32 @@ model BotTurn {
   createdAt DateTime @default(now())
 
   @@index([userId, createdAt])
+}
+
+// Отметки To-Do: календарь «что делал». Занятие («Велосипед», «Баня»)
+// заводит сам человек или Алиса; отметка — день, когда оно было.
+model TodoHabit {
+  id        String     @id @default(cuid())
+  userId    String
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  color     Int        @default(0) // номер цвета точки в календаре
+  createdAt DateTime   @default(now())
+  marks     TodoMark[]
+
+  @@index([userId])
+}
+
+model TodoMark {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  habitId   String
+  habit     TodoHabit @relation(fields: [habitId], references: [id], onDelete: Cascade)
+  day       String    // ГГГГ-ММ-ДД — день по часам человека, без времени
+  source    String    @default("app") // app | telegram
+  createdAt DateTime  @default(now())
+
+  @@unique([habitId, day])
+  @@index([userId, day])
 }

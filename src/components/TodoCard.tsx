@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, MoreHorizontal, Plus, Trash2, X } from 'lucide-react';
 import { TxDialog } from './TxDialog';
+import { TodoCalendar } from './TodoCalendar';
 import type { TodoItemDto, TodoState, TodoTopicDto } from '@/lib/todo';
 
 /**
@@ -18,6 +19,7 @@ const SUGGESTED = ['Дела', 'Здоровье', 'Купить', 'Хочу'];
 const NO_TOPIC = '__none__';
 const OPEN_KEY = 'todo_open_topics';
 const IMPORT_SKIP_KEY = 'todo_planner_skip';
+const TAB_KEY = 'todo_tab';
 
 type Op = Record<string, unknown> & { op: string };
 type PlannerTodo = { id: string; title: string };
@@ -53,6 +55,7 @@ export function TodoCard({ plannerTodos, onPlannerImported, open, onClose, onCou
   const [topicDlg, setTopicDlg] = useState<TodoTopicDto | 'new' | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [importSkip, setImportSkip] = useState(0);
+  const [tab, setTab] = useState<'lists' | 'cal'>('lists');
 
   // Ответ сервера применяем только от последнего запроса: два быстрых
   // нажатия иначе могли бы вернуть экран к состоянию после первого.
@@ -64,8 +67,15 @@ export function TodoCard({ plannerTodos, onPlannerImported, open, onClose, onCou
     setOpenTopics(readSet(OPEN_KEY));
     try {
       setImportSkip(Number(localStorage.getItem(IMPORT_SKIP_KEY) || 0));
+      if (localStorage.getItem(TAB_KEY) === 'cal') setTab('cal');
     } catch { /* нет доступа к памяти — значения по умолчанию */ }
   }, []);
+
+  const pickTab = (t: 'lists' | 'cal') => {
+    setTab(t);
+    setError('');
+    try { localStorage.setItem(TAB_KEY, t); } catch { /* не страшно */ }
+  };
 
   const load = useCallback(async () => {
     if (pendingRef.current > 0) return;
@@ -105,7 +115,7 @@ export function TodoCard({ plannerTodos, onPlannerImported, open, onClose, onCou
       const r = await fetch('/api/todo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(op) });
       const body = await r.json().catch(() => ({}));
       if (!r.ok) {
-        setError(r.status === 409 ? 'Такая тема уже есть' : 'Не сохранилось — проверьте интернет и попробуйте ещё раз');
+        setError(r.status === 409 ? (op.op.startsWith('habit') ? 'Такое занятие уже есть' : 'Такая тема уже есть') : 'Не сохранилось — проверьте интернет и попробуйте ещё раз');
         return false;
       }
       if (seq === seqRef.current) setData(body as TodoState);
@@ -158,7 +168,7 @@ export function TodoCard({ plannerTodos, onPlannerImported, open, onClose, onCou
         {!!openCount && <span className="tx-badge">{openCount}</span>}
       </div>
       <div className="td-headbtns">
-        {data && data.topics.length > 0 && (
+        {data && tab === 'lists' && data.topics.length > 0 && (
           <button type="button" className="td-iconbtn" onClick={() => setTopicDlg('new')} aria-label="Новая тема">
             <Plus size={17} />
           </button>
@@ -191,7 +201,14 @@ export function TodoCard({ plannerTodos, onPlannerImported, open, onClose, onCou
   return (
     <div className="td-panel">
       {head}
+      <div className="td-tabs" role="tablist">
+        <button type="button" role="tab" aria-selected={tab === 'lists'} className={tab === 'lists' ? 'is-on' : undefined} onClick={() => pickTab('lists')}>Списки</button>
+        <button type="button" role="tab" aria-selected={tab === 'cal'} className={tab === 'cal' ? 'is-on' : undefined} onClick={() => pickTab('cal')}>Календарь</button>
+      </div>
 
+      {tab === 'cal' && <TodoCalendar habits={data.habits} marks={data.marks} send={send} />}
+
+      {tab === 'lists' && (<>
           {groups.length === 0 && (
             <div className="td-empty">
               <p className="td-note">Заведите темы и складывайте в них, что нужно сделать или что хочется. Алиса в Telegram пишет в те же темы.</p>
@@ -284,8 +301,9 @@ export function TodoCard({ plannerTodos, onPlannerImported, open, onClose, onCou
               }}>Не надо</button>
             </div>
           )}
+      </>)}
 
-          {error && <p className="td-error" role="alert">{error}</p>}
+      {error && <p className="td-error" role="alert">{error}</p>}
 
       {itemDlg && (
         <ItemDialog
@@ -340,6 +358,7 @@ export function TodoCard({ plannerTodos, onPlannerImported, open, onClose, onCou
             const t = topicDlg;
             setTopicDlg(null);
             void send({ op: 'topic.delete', id: t.id }, s => ({
+              ...s,
               topics: s.topics.filter(x => x.id !== t.id),
               items: s.items.filter(i => i.topicId !== t.id),
             }));
