@@ -628,6 +628,16 @@
 .tx-dotkey:active { background: #ddd3c5; }
 .tx-roundinputs .tx-weight { flex: 1; }
 .tx-stepinputs .tx-weight { width: 84px; }
+/* Вес кнопками: −/+ по бокам поля, шаг 5 lb. В зале вес чаще двигают
+   на шаг, чем набирают заново, — так без клавиатуры. */
+.tx-wstep { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.tx-wstep .tx-weight { flex: 1; }
+.tx-wstep-btn { flex: none; width: 28px; height: 42px; padding: 0; display: grid; place-items: center; border: 1px solid #e6dfd5; border-radius: 8px; background: #fffdf9; color: #5e554a; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+.tx-wstep-btn:active { background: #ece5db; }
+.tx-wstep-btn:disabled { opacity: .35; cursor: default; }
+.tx-wstep .tx-weight.has-dot input { padding-right: 30px; }
+.tx-wstep .tx-dotkey { width: 27px; }
+.tx-roundinputs .tx-wstep { flex: 1.6; }
 /* Секундомер удержания (планка): та же полоса, что у отдыха, но цифры
    крупнее — на них смотрят с пола — и кнопка залита. */
 .tx-hold .rest-label { font-size: 12px; opacity: .85; }

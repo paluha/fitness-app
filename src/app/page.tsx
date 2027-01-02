@@ -10,7 +10,7 @@ import {
   BarChart3, Scale,
   Camera, ScanLine, Video, ExternalLink, Sparkles, CalendarDays,
   Home, Trophy, FlaskConical, Hourglass, Brain, Loader2, Image as ImageIcon, BookOpen, Clock, AlertTriangle, Flame, ChevronsDown,
-  Repeat, ChartNoAxesColumnDecreasing, HeartPulse,
+  Repeat, ChartNoAxesColumnDecreasing, HeartPulse, Minus,
 } from 'lucide-react';
 import dynamic from 'next/dynamic';
 
@@ -913,6 +913,64 @@ function makeInitialSets(planned: string | undefined | null): ExerciseSet[] {
   return Array.from({ length: count }, () => ({ reps: 0, weight: 0, completed: false }));
 }
 
+/**
+ * «Как в прошлый раз»: пока подход не отмечен, в его пустых полях серым
+ * стоят цифры, которые галочка в него запишет. В данных их нет —
+ * брошенная на середине тренировка не должна выглядеть сделанной, а
+ * колонка «в прошлый раз» в следующий раз — показывать то, чего никто не
+ * делал.
+ *
+ * Основа — этот же подход в прошлый раз. Но вес, уже поменянный в этой
+ * тренировке на подходе выше, идёт дальше: прибавил на первом — второй и
+ * третий предлагают новый вес, прибавлять каждый не нужно. Только там,
+ * где в прошлый раз вес между этими подходами не менялся: у пирамиды
+ * следующий подход — свой вес, он остаётся из прошлого раза.
+ *
+ * Прошлого раза нет (новое упражнение) — подсказка из подхода выше.
+ */
+function ghostSet(sets: ExerciseSet[], i: number, lastSets: ExerciseSet[] | undefined): ExerciseSet | undefined {
+  const last = lastSets?.[i];
+  const hasLast = !!last && setHasData(last);
+  let reps = hasLast ? last.reps || 0 : 0;
+  let seconds = hasLast ? last.seconds || 0 : 0;
+  let weight = hasLast ? last.weight || 0 : 0;
+  for (let j = i - 1; j >= 0; j--) {
+    const w = sets[j]?.weight || 0;
+    if (w <= 0) continue;
+    const lastAbove = lastSets?.[j];
+    const straight = !hasLast || !lastAbove || !setHasData(lastAbove) || (lastAbove.weight || 0) === weight;
+    if (straight) weight = w;
+    break;
+  }
+  if (!hasLast) {
+    const above = sets.slice(0, i).reverse();
+    reps = above.find(x => (x.reps || 0) > 0)?.reps || 0;
+    seconds = above.find(x => (x.seconds || 0) > 0)?.seconds || 0;
+  }
+  if (!reps && !seconds && !weight) return undefined;
+  return { reps, seconds, weight, completed: false };
+}
+
+/** Что галочка допишет в подход: серые цифры, но только в пустые поля. */
+function fillFromGhost(s: ExerciseSet, ghost: ExerciseSet | undefined, timed: boolean): Partial<ExerciseSet> {
+  if (!ghost) return {};
+  const patch: Partial<ExerciseSet> = {};
+  if (timed) {
+    if (!s.seconds && ghost.seconds) patch.seconds = ghost.seconds;
+  } else if (!s.reps && ghost.reps) {
+    patch.reps = ghost.reps;
+  }
+  if (!s.weight && ghost.weight) patch.weight = ghost.weight;
+  return patch;
+}
+
+/** Серая подсказка в пустом поле. */
+const ghostOf = (v: number | undefined, fallback: string) =>
+  v && v > 0 ? String(v) : fallback;
+
+/** Шаг кнопок −/+ у веса, lb: самый частый шаг гантелей и блинов. */
+const WEIGHT_STEP = 5;
+
 interface ProgressHistory {
   [exerciseId: string]: ExerciseProgress[];
 }
@@ -1558,18 +1616,29 @@ const viewerAction: React.CSSProperties = {
  * Пока поле в работе, в нём стоит своя кнопка «.»: на части телефонов
  * цифровая клавиатура открывается без точки, и 7.5 не набрать.
  */
-function WeightInput({ value, onChange, className, placeholder, ariaLabel }: {
+function WeightInput({ value, onChange, className, placeholder, ariaLabel, stepFrom }: {
   value: number;
   onChange: (weight: number) => void;
   className?: string;
   placeholder: string;
   ariaLabel: string;
+  /**
+   * Есть — по бокам поля кнопки −/+ на WEIGHT_STEP: в зале вес чаще
+   * двигают на шаг, чем набирают заново. Пустое поле шагает от серой
+   * цифры (её и передают сюда): 50 серым, «+» — записано 55.
+   */
+  stepFrom?: number;
 }) {
   const [typed, setTyped] = useState<string | null>(null);
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const shown = typed ?? (value ? String(value) : '');
   const showDot = focused && !shown.includes('.');
+  const stepBase = value > 0 ? value : (stepFrom ?? 0);
+  const stepBy = (delta: number) => {
+    setTyped(null);
+    onChange(Math.max(0, Math.round((stepBase + delta) * 100) / 100));
+  };
 
   const type = (raw: string) => {
     const next = raw.trim().replace(',', '.');
@@ -1587,7 +1656,7 @@ function WeightInput({ value, onChange, className, placeholder, ariaLabel }: {
     requestAnimationFrame(() => input?.setSelectionRange(input.value.length, input.value.length));
   };
 
-  return (
+  const field = (
     <span className={['tx-weight', showDot ? 'has-dot' : ''].filter(Boolean).join(' ')}>
       <input
         ref={inputRef}
@@ -1612,6 +1681,29 @@ function WeightInput({ value, onChange, className, placeholder, ariaLabel }: {
           onMouseDown={(e) => e.preventDefault()}
         />
       )}
+    </span>
+  );
+  if (stepFrom === undefined) return field;
+  return (
+    <span className="tx-wstep">
+      <button
+        type="button"
+        className="tx-wstep-btn"
+        aria-label={`${ariaLabel}: меньше на ${WEIGHT_STEP}`}
+        disabled={stepBase <= WEIGHT_STEP}
+        onClick={() => stepBy(-WEIGHT_STEP)}
+      >
+        <Minus size={14} strokeWidth={2.5} />
+      </button>
+      {field}
+      <button
+        type="button"
+        className="tx-wstep-btn"
+        aria-label={`${ariaLabel}: больше на ${WEIGHT_STEP}`}
+        onClick={() => stepBy(WEIGHT_STEP)}
+      >
+        <Plus size={14} strokeWidth={2.5} />
+      </button>
     </span>
   );
 }
@@ -2024,6 +2116,7 @@ function SupersetRounds({ dayKey, group, rounds, lastSets, onUpdateSet, onPickIm
                 ? (last.seconds || !last.weight ? setResultText(last) : `${last.reps} × ${last.weight} lb`)
                 : null;
               const timed = isTimedExercise(e);
+              const ghost = ghostSet(sets, r, lastSets[e.id]);
               const withWeight = !timed || planHasWeight(e.plannedSets) || s.weight > 0 || (last?.weight ?? 0) > 0;
               const holdKey = `${dayKey}|${e.id}|${r}`;
               const holdAt = hold?.key === holdKey && !s.completed ? hold.at : null;
@@ -2031,7 +2124,12 @@ function SupersetRounds({ dayKey, group, rounds, lastSets, onUpdateSet, onPickIm
                 // Галочка при идущем секундомере — тот же «Стоп».
                 const held = holdAt !== null ? holdSeconds(holdAt) : 0;
                 if (holdAt !== null) setHold(null);
-                onUpdateSet(e.id, r, { completed: next, ...(held > 0 ? { seconds: held } : {}) });
+                // Отметка переносит серые цифры в подход.
+                onUpdateSet(e.id, r, {
+                  ...(next ? fillFromGhost(s, ghost, timed) : {}),
+                  completed: next,
+                  ...(held > 0 ? { seconds: held } : {}),
+                });
                 // Отметили ПОСЛЕДНЕЕ упражнение круга — круг
                 // закрыт, запускаем отдых сами: в зале руки
                 // заняты, лишнее нажатие ни к чему.
@@ -2073,7 +2171,7 @@ function SupersetRounds({ dayKey, group, rounds, lastSets, onUpdateSet, onPickIm
                       type="number"
                       inputMode="numeric"
                       value={(timed ? s.seconds : s.reps) || ''}
-                      placeholder={timed ? 'сек' : 'повт'}
+                      placeholder={ghostOf(timed ? ghost?.seconds : ghost?.reps, timed ? 'сек' : 'повт')}
                       onChange={(ev) => {
                         const v = parseInt(ev.target.value, 10) || 0;
                         onUpdateSet(e.id, r, timed ? { seconds: v } : { reps: v });
@@ -2085,7 +2183,8 @@ function SupersetRounds({ dayKey, group, rounds, lastSets, onUpdateSet, onPickIm
                         <b>×</b>
                         <WeightInput
                           value={s.weight}
-                          placeholder="вес"
+                          placeholder={ghostOf(ghost?.weight, 'вес')}
+                          stepFrom={ghost?.weight ?? 0}
                           onChange={(weight) => onUpdateSet(e.id, r, { weight })}
                           ariaLabel={`вес, ${e.name}, круг ${r + 1}`}
                         />
@@ -2259,7 +2358,11 @@ function ExerciseCard({ ex, idx, dayKey, onToggle, onUpdate, progressHistory, we
   const finishHold = () => {
     const seconds = holdAt !== null ? holdSeconds(holdAt) : 0;
     setHold(null);
-    if (seconds > 0 && currentIdx >= 0) updateSet(currentIdx, { seconds, completed: true });
+    if (seconds > 0 && currentIdx >= 0) {
+      // Время — с секундомера, а вес (у планки с блином) — серый.
+      const fill = fillFromGhost(summarySets[currentIdx], ghostSet(summarySets, currentIdx, lastSets), timed);
+      updateSet(currentIdx, { ...fill, seconds, completed: true });
+    }
   };
   const [showHistory, setShowHistory] = useState(false);
   const [showChart, setShowChart] = useState(false);
@@ -2501,7 +2604,11 @@ function ExerciseCard({ ex, idx, dayKey, onToggle, onUpdate, progressHistory, we
             };
             const allSetsDone = sets.length > 0 && sets.every(s => s.completed);
             const markAllSets = () => {
-              const next = sets.map(s => ({ ...s, completed: !allSetsDone }));
+              // «Выполнено» — как галочка у каждого: неотмеченные подходы
+              // забирают свои серые цифры. Снятие отметок цифры оставляет.
+              const next = sets.map((s, i) => allSetsDone
+                ? { ...s, completed: false }
+                : s.completed ? s : { ...s, ...fillFromGhost(s, ghostSet(sets, i, lastSets), timed), completed: true });
               const allDone = next.length > 0 && next.every(s => s.completed);
               setRestStop(v => v + 1); // «Выполнено»/«Снять все» — отдыхать не от чего
               setHold(null);
@@ -2619,6 +2726,7 @@ function ExerciseCard({ ex, idx, dayKey, onToggle, onUpdate, progressHistory, we
                 </div>
                 {sets.map((s, i) => {
                   const last = lastSets?.[i];
+                  const ghost = ghostSet(sets, i, lastSets);
                   // Похоже на опечатку в цифрах — подсказываем, но не мешаем.
                   const warn = checkSetSanity(s, i, sets, prevMaxWeight);
                   return (
@@ -2654,7 +2762,7 @@ function ExerciseCard({ ex, idx, dayKey, onToggle, onUpdate, progressHistory, we
                         const v = parseInt(e.target.value, 10) || 0;
                         updateSet(i, timed ? { seconds: v } : { reps: v });
                       }}
-                      placeholder="0"
+                      placeholder={ghostOf(timed ? ghost?.seconds : ghost?.reps, '0')}
                       aria-label={`${timed ? 'секунды' : 'повторы'}, подход ${i + 1}`}
                     />
                     {withWeight && (
@@ -2662,14 +2770,18 @@ function ExerciseCard({ ex, idx, dayKey, onToggle, onUpdate, progressHistory, we
                         className={['tx-input', warn?.field === 'weight' ? 'is-warn' : ''].filter(Boolean).join(' ')}
                         value={s.weight}
                         onChange={(weight) => updateSet(i, { weight })}
-                        placeholder="0"
+                        placeholder={ghostOf(ghost?.weight, '0')}
+                        stepFrom={ghost?.weight ?? 0}
                         ariaLabel={`вес, подход ${i + 1}`}
                       />
                     )}
                     <button
                       className={['tx-check', s.completed ? 'is-on' : ''].filter(Boolean).join(' ')}
                       /* Галочка при идущем секундомере — тот же «Стоп» */
-                      onClick={() => (holdAt !== null && i === currentIdx ? finishHold() : updateSet(i, { completed: !s.completed }))}
+                      onClick={() => (holdAt !== null && i === currentIdx
+                        ? finishHold()
+                        // Отметка забирает в подход серые цифры.
+                        : updateSet(i, s.completed ? { completed: false } : { ...fillFromGhost(s, ghost, timed), completed: true }))}
                       onContextMenu={(e) => { e.preventDefault(); removeSet(i); }}
                       title="Right-click / long-press to remove this set"
                     >
